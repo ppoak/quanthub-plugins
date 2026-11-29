@@ -14,9 +14,11 @@ import os
 import re
 import smtplib
 import hashlib
+import threading
 import time
 import uuid
 from datetime import datetime
+from typing import Protocol
 from email import message_from_bytes
 from email.header import decode_header
 from email.message import EmailMessage
@@ -29,6 +31,7 @@ from common.project import load_env_file
 from common import report
 
 from xueqiu.accounts import XueqiuAccount, load_accounts, replace_account_token
+from xueqiu.qq_relogin import QQReloginController
 from xueqiu.login import (
     AccountIdentityMismatch,
     AuthenticationFailed,
@@ -47,6 +50,16 @@ from xueqiu.login import (
 
 AUTH_ROOT = Path(".tmp/database-maintenance/xueqiu-auth")
 DEFAULT_PROFILE_DIR = AUTH_ROOT / "browser"
+
+
+class QQReloginChannel(Protocol):
+    """Adapter boundary implemented by the installed Hermes QQ integration."""
+
+    def send_qr(self, openid: str, qr_path: Path, *, run_id: str, session_key: str) -> object: ...
+
+    def send_controls(self, payload: dict[str, object]) -> object: ...
+
+    def bind_controller(self, controller: QQReloginController) -> object: ...
 
 
 def send_qr_email(
@@ -259,6 +272,9 @@ def playwright_relogin(
     env_path: str | Path = ".env",
     profile_dir: str | Path | None = None,
     total_timeout_seconds: int = 600,
+    qq_channel: QQReloginChannel | None = None,
+    qq_openid: str | None = None,
+    qq_session_key: str | None = None,
 ) -> str | None:
     from playwright.sync_api import sync_playwright
 
@@ -267,8 +283,13 @@ def playwright_relogin(
     if accounts.get(account.id) != account:
         raise ReloginFailed(f"{account.key} changed before browser login")
     phones = {item.phone for item in accounts.values()}
+    qq_openid = (qq_openid or os.environ.get(f"XUEQIU_QQ_OPENID_{account.id}") or "").strip()
+    qq_sender = qq_channel
+    if qq_sender is not None and (not qq_openid or not qq_session_key):
+        raise ReloginFailed("QQ relogin requires a bound OpenID and session key")
     log_progress("started", phone_suffix=phone[-4:], account=account.id,
-                 timeout_seconds=total_timeout_seconds, login_mode="qr_email")
+                 timeout_seconds=total_timeout_seconds,
+                 login_mode="qq" if qq_channel else "qr_email")
     if total_timeout_seconds <= 0:
         raise ValueError("Login timeout must be positive")
     proxy = account.proxy_url or os.environ.get("XUEQIU_PROXY")
@@ -283,6 +304,15 @@ def playwright_relogin(
     seen_message_ids: set[bytes] = set()
     next_mail_poll = 0.0
     qr_expired = False
+    qq_controller = QQReloginController() if qq_channel else None
+    qq_run = None
+    qq_refresh_requested = threading.Event()
+    qq_cancel_requested = threading.Event()
+    qq_decision_lock = threading.Lock()
+
+    def request_cancel() -> None:
+        with qq_decision_lock:
+            qq_cancel_requested.set()
 
     with sync_playwright() as playwright:
         try:
@@ -308,7 +338,10 @@ def playwright_relogin(
             if verified is not None:
                 token, username = verified
                 stage = "saving the verified token"
-                replace_account_token(env_path, account, token)
+                with qq_decision_lock:
+                    if qq_cancel_requested.is_set():
+                        raise ReloginFailed("QQ relogin cancelled; existing token was kept")
+                    replace_account_token(env_path, account, token)
                 log_progress("completed", result="SUCCESS", session="reused", token_saved=True)
                 print("xueqiu_relogin_success=1", flush=True)
                 return username
@@ -318,21 +351,48 @@ def playwright_relogin(
             open_qr_login(page)
             sequence = 1
             qr_path = capture_qr(page, run_dir, sequence)
-            stage = "sending the QR login email"
-            try:
-                request_id, outbound_message_id = send_qr_email(phone, recipient, qr_path, sequence=sequence)
-            finally:
-                qr_path.unlink(missing_ok=True)
             qr_started_at = time.monotonic()
             deadline = qr_started_at + total_timeout_seconds
-            log_progress("qr_email_sent", sequence=sequence, request_id=request_id)
+            if qq_controller is not None:
+                qq_run = qq_controller.start(
+                    account_id=account.id,
+                    bound_openid=qq_openid,
+                    session_key=qq_session_key or "",
+                    deadline=deadline,
+                    refresh=qq_refresh_requested.set,
+                    cancel=request_cancel,
+                )
+                assert qq_sender is not None and qq_run is not None
+                qq_sender.bind_controller(qq_controller)
+                stage = "sending the QR login QQ message"
+                try:
+                    qq_sender.send_qr(
+                        qq_openid, qr_path, run_id=qq_run.run_id,
+                        session_key=qq_run.session_key,
+                    )
+                finally:
+                    qr_path.unlink(missing_ok=True)
+                log_progress("qr_qq_sent", sequence=sequence, run_id=qq_run.run_id)
+            else:
+                stage = "sending the QR login email"
+                try:
+                    request_id, outbound_message_id = send_qr_email(phone, recipient, qr_path, sequence=sequence)
+                finally:
+                    qr_path.unlink(missing_ok=True)
+                log_progress("qr_email_sent", sequence=sequence, request_id=request_id)
 
             next_identity_poll = 0.0
             last_identity_error = None
             last_mail_error = None
             while time.monotonic() < deadline:
+                if qq_cancel_requested.is_set():
+                    if qq_controller is not None and qq_run is not None:
+                        qq_controller.finish(qq_run.run_id)
+                    log_progress("completed", result="CANCELLED", token_saved=False)
+                    print("xueqiu_relogin_success=0", flush=True)
+                    return None
                 stage = "waiting for QR login"
-                page.wait_for_timeout(min(1000, max(0, (deadline - time.monotonic()) * 1000)))
+                page.wait_for_timeout(min(250 if qq_sender else 1000, max(0, (deadline - time.monotonic()) * 1000)))
                 if time.monotonic() >= deadline:
                     break
                 verified = None
@@ -352,7 +412,12 @@ def playwright_relogin(
                 if verified is not None:
                     token, username = verified
                     stage = "saving the verified token"
-                    replace_account_token(env_path, account, token)
+                    with qq_decision_lock:
+                        if qq_cancel_requested.is_set():
+                            raise ReloginFailed("QQ relogin cancelled; existing token was kept")
+                        replace_account_token(env_path, account, token)
+                    if qq_controller is not None and qq_run is not None:
+                        qq_controller.finish(qq_run.run_id)
                     log_progress("completed", result="SUCCESS", session="qr", token_saved=True)
                     print("xueqiu_relogin_success=1", flush=True)
                     return username
@@ -362,6 +427,32 @@ def playwright_relogin(
                     qr_expired = True
                     log_progress("qr_expired", sequence=sequence,
                                  qr_age_seconds=round(time.monotonic() - qr_started_at, 1))
+                    if qq_controller is not None and qq_run is not None:
+                        assert qq_sender is not None
+                        stage = "sending QQ relogin controls"
+                        qq_sender.send_controls(dict(qq_controller.controls(qq_run)))
+
+                if qq_sender is not None:
+                    if qq_refresh_requested.is_set():
+                        qq_refresh_requested.clear()
+                        stage = "refreshing the QQ QR login"
+                        if time.monotonic() >= deadline:
+                            break
+                        refresh_qr(page, deadline=deadline)
+                        sequence += 1
+                        qr_path = capture_qr(page, run_dir, sequence, deadline=deadline)
+                        try:
+                            assert qq_run is not None
+                            qq_sender.send_qr(
+                                qq_openid, qr_path, run_id=qq_run.run_id,
+                                session_key=qq_run.session_key,
+                            )
+                        finally:
+                            qr_path.unlink(missing_ok=True)
+                        qr_started_at = time.monotonic()
+                        qr_expired = False
+                        log_progress("qr_refresh_qq_sent", sequence=sequence, run_id=qq_run.run_id)
+                    continue
 
                 if time.monotonic() >= next_mail_poll:
                     stage = "checking for a QR refresh reply"
@@ -419,6 +510,8 @@ def playwright_relogin(
             detail = str(exc) if isinstance(exc, (AccountIdentityMismatch, IdentityUnavailable)) else type(exc).__name__
             raise ReloginFailed(f"{stage.capitalize()} failed: {detail}") from exc
         finally:
+            if qq_controller is not None and qq_run is not None:
+                qq_controller.finish(qq_run.run_id)
             try:
                 context.close()
             except Exception as exc:
