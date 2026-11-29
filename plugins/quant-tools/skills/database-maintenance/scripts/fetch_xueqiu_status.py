@@ -492,4 +492,3 @@ def main() -> str:
         else:
             restore_output_backup(output_dir, backup_dir)
         raise
-

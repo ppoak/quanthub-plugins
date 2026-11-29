@@ -132,4 +132,3 @@ def main() -> int:
         changes = f"uploads={uploads}" if uploads else "no upload needed"
         report.note(target.name, f"{target.source} -> {target.destination}; {action}: {changes}, deletes={deletes}")
     return 0
-

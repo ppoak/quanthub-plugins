@@ -466,4 +466,3 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Xueqiu relogin failed: {exc}")
         return 1
     return 0 if username else 1
-

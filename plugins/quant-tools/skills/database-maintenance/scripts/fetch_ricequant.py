@@ -145,4 +145,3 @@ def main() -> None:
     logger.info("RiceQuant fetch started")
     update_ricequant()
     logger.info("RiceQuant fetch finished successfully")
-

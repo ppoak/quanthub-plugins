@@ -238,4 +238,3 @@ def main() -> str:
             print(f"failed code={code} error={message}")
         raise RuntimeError(f"Failed to fetch {len(remaining_failures)} of {len(codes)} symbols after retry")
     return summary
-

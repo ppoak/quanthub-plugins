@@ -172,4 +172,3 @@ def main() -> str:
     print(f"write_done table={args.table_name} path={output_path.as_posix()} rows={len(df)}")
     print(summary)
     return summary
-

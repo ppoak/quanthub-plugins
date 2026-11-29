@@ -336,4 +336,3 @@ def main() -> str:
     summary = f"table={args.table_name}; rows={len(df)}; partitions={len(written)}"
     print(f"write_done {summary}", flush=True)
     return summary
-
