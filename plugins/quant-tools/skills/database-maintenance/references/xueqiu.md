@@ -4,13 +4,13 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `scripts/xueqiu/client.py` | 采集任务共用的账号选择、代理、请求客户端及 Token 失效通知。 |
+| `scripts/xueqiu/client.py` | 采集任务共用的账号选择、代理和请求客户端。 |
 | `scripts/xueqiu/accounts.py`、`scripts/xueqiu/login.py` | 账号读取和 Token 写回、账号身份验证与浏览器二维码操作。 |
 | `scripts/fetch_xueqiu_social_count.py` | 采集股票关注数与讨论数并写入日分区。 |
 | `scripts/fetch_xueqiu_hot_rank.py` | 采集热榜结果并写入日分区。 |
 | `scripts/fetch_xueqiu_status.py` | 构建候选股票池，采集雪球状态评论并写入日分区。 |
 | `scripts/fetch_xueqiu_cube_rebalance.py` | 采集组合调仓买卖次数并写入日分区。 |
-| `scripts/xueqiu_relogin.py` | 执行验号、邮件二维码续登与结果汇报流程。 |
+| `scripts/xueqiu_relogin.py` | 验号并通过绑定的 QQ 私聊完成扫码续登。 |
 
 
 ## 访问配置
@@ -18,19 +18,17 @@
 在项目根目录 `.env` 中配置：
 
 ```dotenv
-# 手机号,二维码收件邮箱,HTTP 代理 URL,Token
-XUEQIU_ACCOUNT_0650='13800000650,a@example.com,http://127.0.0.1:18081,token_a'
-XUEQIU_ACCOUNT_B='13800000002,b@example.com,,'
+# phone,private_qq_openid,http_proxy_url,token
+XUEQIU_ACCOUNT_0650='13800000650,PRIVATE_OPENID_A,http://127.0.0.1:18081,token_a'
+XUEQIU_ACCOUNT_B='13800000002,PRIVATE_OPENID_B,,'
 XUEQIU_PROXY=http://127.0.0.1:7890
 ```
 
-ID 使用大写字母、数字或下划线。手机号和邮箱必填。第三字段为可选的 HTTP 代理 URL。账号代理优先，留空时使用采集命令的 `--proxy` 或全局 `XUEQIU_PROXY`，均未设定时直连。已配置的代理连接失败时报告错误。采集、验号和浏览器续登按同一账号选择代理。代理的监听端口和出站路由由代理服务管理。Token 留空时，该账号可用二维码续登，取得 Token 后才参与采集。只按前三个英文逗号拆分账号记录，Token 中其余逗号原样保留。状态和评论分页始终使用同一账号。
+ID 使用大写字母、数字或下划线。手机号与私聊 OpenID 必填；不同账号不可共用同一 OpenID。账号代理优先，留空时使用 `--proxy` 或全局 `XUEQIU_PROXY`，均未设置时直连。Token 可留空，扫码取得 Token 后才参与采集。只按前三个英文逗号拆分账号记录，Token 中其余逗号原样保留。
 
 ### 从旧配置迁移
 
-1. 核对每个手机号实际对应的邮箱、代理 URL 和 Token，再按上述格式把这些字段写入同一条账号记录。
-2. 从项目 `.env` 移除旧的手机号、邮箱、Token、节点及请求身份并行列表。保留共享代理和邮件服务配置。已有账号记录如果第三字段是节点编号，将其替换为对应的 HTTP 代理 URL，或清空以使用默认行为。旧的 Clash 控制器配置可删除。
-3. 采集、验号和续登每次都从项目 `.env` 读取账号记录。账号记录以文件为准，下一次调用会读取续登写回的新值。单账号采集使用 `--account <ID>`。
+将账号记录的第二字段替换为该用户在目标 QQ Bot 下的私聊 OpenID，保留原手机号、代理与 Token。若曾使用独立 OpenID 配置，核对账号 ID 后移入对应行。不要把同一 OpenID 复制给多条记录。项目中仅供旧续登通道使用的配置可以删除；其他服务共用的配置不要动。
 
 可在 `.env` 设置采集和验号参数，例如：
 
@@ -90,37 +88,19 @@ uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" 
 
 结果输出到终端；任一账号失败时，脚本以非零状态退出。
 
-二维码是否过期以雪球页面为准。需要换码时，回复最近一封二维码邮件并在本次回复正文中只写 `刷新`。等待时间从第一封邮件发出后开始计算，默认十分钟。刷新沿用同一个截止时间，超时后结束本次登录并保留原 token。
+二维码过期后，在 QQ 卡片点「刷新二维码」或「取消续登」，无需输入文字。刷新不延长本次续登的截止时间，取消或超时均保留原 Token。部署要求见[雪球 QQ 续登](xueqiu-qq.md)。
 
 ### 需要哪些文件
 
 | 文件 | 做什么 |
 | --- | --- |
 | `scripts/xueqiu_relogin.py` | 一次性检查全部账号或续登单个账号，按需发送二维码并保存 Token。 |
-| `.env` | 保存邮箱、手机号和 token。不要提交到 Git。 |
+| `.env` | 保存手机号、私聊 OpenID、代理和 Token。不要提交到 Git。 |
 | `.tmp/database-maintenance/xueqiu-auth/browser` | 保存每个账号的 Chrome 登录状态。不要提交到 Git。 |
 
-每个手机号都有自己的登录状态目录（profile）。下次运行时，如果仍然登录着且手机号正确，就直接保存 token，不再发二维码邮件。
+每个手机号都有独立的 Chrome 登录状态目录。如果已有会话有效且手机号正确，不需要再次扫码。
 
-### 配置
 
-运行脚本的电脑需要先安装 Google Chrome，Mac 和 Windows 都可以。发件邮箱需要开启 SMTP 发信和 IMAP 收信服务，程序通过收信来读取“刷新”回复。
-
-在项目根目录的 `.env` 中填写：
-
-```dotenv
-SENDER=<发送邮件的邮箱>
-EMAIL_PASSWORD=<邮箱授权码>
-SMTP_SERVER=smtp.qq.com
-
-XUEQIU_ACCOUNT_0650='13800000650,a@example.com,,'
-
-XUEQIU_RELOGIN_TIMEOUT=600
-```
-
-二维码发往该账号记录中的收件地址。`EMAIL_PASSWORD` 填邮箱授权码。
-
-上面的示例使用 QQ 邮箱发信。其他邮箱还需设置 `XUEQIU_IMAP_SERVER` 为该邮箱的收信服务器。收信账号和授权码默认与发信相同。分开配置时，将 `XUEQIU_IMAP_USERNAME` 设为轮询邮箱的地址，二维码邮件会将该地址用作回复地址。
 
 ### 手动登录
 
@@ -132,10 +112,9 @@ uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --account 065
 
 然后：
 
-1. 等待二维码邮件。
+1. 在绑定的 QQ 私聊中查看二维码。
 2. 用雪球 App 扫码并确认；同一部手机上可以先保存图片，再从相册识别。
-3. 如果二维码过期，回复最近一封二维码邮件，正文只写 `刷新`。
-4. 收到新邮件后再扫码。
+3. 如已过期，点击卡片刷新并扫描新码，或直接取消本次续登。
 
 程序核对登录后的手机号，再在写入锁内复核账号记录。通过后只更新该账号行的 Token，并保留文件权限。
 
@@ -151,4 +130,3 @@ uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --check-accou
 
 - HTTP 405 按可能的 WAF 限制排查；先降低并发、增加请求间隔，再确认 Token 和该账号使用的代理连通性。
 - 状态任务重跑时重新采集，不续写中断的批次。
-- 生产 token 保持失效提醒可用。

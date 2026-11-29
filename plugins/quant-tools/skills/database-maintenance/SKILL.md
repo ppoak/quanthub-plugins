@@ -67,7 +67,7 @@ uv run --locked python "<path-to-skill>/scripts/fetch_ricequant.py"
 - 在部署机上为目标 profile 准备启动脚本，再由 Hermes 用 `--no-agent --script` 启动，见[启动脚本与调度示例](references/hermes-deployment.md)。运行时间、交易日检查、任务先后、整项重跑、日志收集和结果投递由外部编排负责。
 - 在东财盘中异动、雪球组合调仓和 RiceQuant 前，用项目 Python 执行 `scripts/check_trading_day.py --date YYYY-MM-DD`。它读取本地安装的上交所（XSHG）日历：退出码 `0` 才继续，`1` 表示休市，正常跳过；`2` 表示参数错误、依赖缺失或日历不可用，停止并报错。覆盖期外应更新日历依赖，不得按周一至周五猜测。
 - 依赖 `quotes_day` 的任务要等对应数据可用；雪球状态依赖热榜、讨论数和调仓候选，备份应在本批次入库完成后运行。
-- 以进程退出码判断执行结果，并检查下游所需分区是否已产出。脚本不再写旧的上游就绪文件，也不发送统一任务摘要邮件；雪球二维码邮件和 Token 失效提醒仍由来源脚本处理。
+- 以进程退出码判断执行结果，并检查下游所需分区是否已产出。外部调度投递任务结果；雪球扫码续登仅通过账号绑定的 QQ 私聊进行，见[雪球续登](references/xueqiu-qq.md)。
 
 ## 验证
 

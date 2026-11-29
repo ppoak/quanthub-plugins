@@ -1,11 +1,11 @@
 # 雪球 QQ 续登
 
-为账号配置 QQ OpenID 后，命令行入口和外部调度入口会通过 Gateway 侧的 `xueqiu.qq_transport.connect_channel(openid)` 使用 QQ 私聊发送二维码，并接收刷新和取消控制；未配置绑定的账号继续使用邮件。本文说明该接口及其授权边界。
+雪球续登只使用 QQ 私聊。账号必须绑定 OpenID；需要扫码时，脚本通过本机 Gateway 发送二维码并接收刷新或取消操作。
 
 ## 安全约束
 
 - 每次续登创建随机 `run_id`，刷新和取消回调只绑定该 run，不使用进程级共享回调。
-- `XUEQIU_QQ_OPENID_<ACCOUNT_ID>` 是账号绑定的私聊 OpenID；按钮只能由这个 OpenID 触发。
+- 账号记录的第二个字段是私聊 OpenID，一个 OpenID 只绑定一个雪球账号。按钮只能由绑定用户触发。
 - 回调必须来自 QQ 私聊（`qqbot:c2c`），并携带同一个 Hermes session key。群聊、频道、其他用户和其他 session 一律拒绝。
 - run 到达固定 deadline 后立即失效；刷新只换二维码，不重算或延长 deadline。旧按钮被忽略。
 - 取消只结束等待并保留旧 Token；只有扫码身份验证成功且未取消时才调用 `replace_account_token`。
@@ -15,11 +15,11 @@
 在项目 `.env` 中为账号绑定 QQ OpenID：
 
 ```dotenv
-XUEQIU_QQ_OPENID_0650=<绑定该账号的 QQ 私聊 OpenID>
+XUEQIU_ACCOUNT_0650='13800000650,PRIVATE_OPENID_A,,'
 XUEQIU_RELOGIN_TIMEOUT=600
 ```
 
-OpenID 不写入 Git，也不要把它当成 QQ 昵称或 QQ 数字号。账号仍保留原来的手机号、二维码邮箱和 Token 字段，邮件刷新流程可以继续使用。
+四个字段依次是雪球手机号、QQ 私聊 OpenID、可选 HTTP 代理和雪球 Token。不要用 QQ 昵称或 QQ 数字号代替 OpenID。真实账号记录不提交到 Git。
 
 ## Hermes QQ 适配边界
 
@@ -45,11 +45,11 @@ await bridge.close()
 
 若部署环境要求平台工厂替换，使用同一 `QQAdapter` 实例并调用上述 bridge；不要编辑 Hermes 安装目录。`send_qr` 发送本地 PNG 的原生图片消息，过期后 `send_controls` 发送 `type=1` callback keyboard，不把按钮当作聊天输入。QQ App ID、Client Secret 仍由 Hermes profile 配置管理；雪球 Token 只留在项目 `.env`。
 
-通用 Hermes 插件上下文不应通过 `register_hook`、`post_message` 或私有全局变量伪造连接。绑定已配置但 socket 连接失败时，脚本直接失败，不降级为邮件，避免二维码发给错误通道。
+连接失败时，脚本直接报错，不把二维码转发给其他收件人。
 
 ## 离线验证
 
-不启动 Chrome、QQ Gateway、SMTP、IMAP 或雪球接口时，可直接验证控制器：
+不启动 Chrome 或连接 QQ、雪球服务，也可离线验证控制器：
 
 ```sh
 PYTHONPATH="<path-to-skill>/scripts" python - <<'PY'
@@ -84,4 +84,4 @@ assert controller.active_run_ids() == ()
 PY
 ```
 
-这只验证授权状态机和回调边界；真实浏览器、QQ API、邮件服务和 Token 写回仍需在用户自己的环境中单独验证。
+这只验证授权状态机和回调边界，不能代替真实 QQ 卡片的投递与点击验收。
