@@ -1,6 +1,6 @@
 # 雪球 QQ 续登
 
-本文件说明 `xueqiu_relogin.py` 的 QQ 控制层。它只在已有 Hermes QQ Bot 私聊上发送二维码和两个按钮；不配置 QQ App、凭据、收件人或生产服务。
+命令行入口默认仍使用邮件。插件提供 QQ 私聊刷新和取消的控制逻辑，但单独配置 OpenID 不会启用 QQ；部署方还需要在 Gateway 侧接入适配器。本文说明该接口及其授权边界。
 
 ## 安全约束
 
@@ -39,7 +39,8 @@ bridge = QQReloginInteractionBridge(
     controller,
     session_key_for_event=adapter_session_key_for_event,
 )
-await controller.handle(...)  # 或把 bridge 作为 set_interaction_callback 的回调
+# Route only this integration's button events to the bridge.
+await bridge(event)
 ```
 
 不要把 controller 放入全局单例；不要只校验按钮文字；不要接受群聊或没有 session key 的事件。
