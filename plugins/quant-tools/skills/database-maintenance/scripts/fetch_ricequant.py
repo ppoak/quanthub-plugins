@@ -1,3 +1,8 @@
+if __name__ == "__main__":
+    from common.report import run
+
+    raise SystemExit(run(__file__))
+
 import argparse
 import logging
 import os
@@ -6,6 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from common import report
 from common.ducktable import DuckTable
 from common.project import configure_project, configured_data_root
 from ricequant.notebook import RiceQuant
@@ -93,6 +99,7 @@ def dump_data(dump_path: str | Path, dataset_path: str | Path) -> None:
                 dt.upsert(
                     df, keys=config[key]["keys"], partition_by=[part] if part else None
                 )
+                report.table(key, table_path, len(df))
                 file.unlink()
                 logger.info("write_done table=%s path=%s rows=%d", key, table_path, len(df))
                 matched = True
@@ -139,6 +146,3 @@ def main() -> None:
     update_ricequant()
     logger.info("RiceQuant fetch finished successfully")
 
-
-if __name__ == "__main__":
-    main()

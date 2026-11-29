@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+if __name__ == "__main__":
+    from common.report import run
+
+    raise SystemExit(run(__file__))
+
 import argparse
 import ssl
 import imaplib
@@ -462,6 +467,3 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     return 0 if username else 1
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())

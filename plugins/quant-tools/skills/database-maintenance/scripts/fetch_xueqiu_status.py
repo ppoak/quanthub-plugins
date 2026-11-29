@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+if __name__ == "__main__":
+    from common.report import run
+
+    raise SystemExit(run(__file__))
+
 import argparse
 import os
 import html
@@ -16,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from common import report
 from common.parquet import write_date_file
 from common.project import configure_project, configured_data_root, parse_dated_args
 from common.universe import load_codes_from_quotes_day, normalize_code
@@ -475,6 +481,7 @@ def main() -> str:
 
         remove_output_backup(backup_dir)
 
+        report.table(args.table_name, output_dir, total_rows)
         summary = f"path={output_dir.as_posix()}; rows={total_rows}; pages={total_pages}; parts={part_index}"
         print(f"write_done {summary}", flush=True)
         return summary
@@ -486,6 +493,3 @@ def main() -> str:
             restore_output_backup(output_dir, backup_dir)
         raise
 
-
-if __name__ == "__main__":
-    main()

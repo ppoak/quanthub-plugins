@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+if __name__ == "__main__":
+    from common.report import run
+
+    raise SystemExit(run(__file__))
+
 import argparse
 import datetime as dt
 import os
@@ -128,6 +133,3 @@ def main() -> int:
         report.note(target.name, f"{target.source} -> {target.destination}; {action}: {changes}, deletes={deletes}")
     return 0
 
-
-if __name__ == "__main__":
-    main()

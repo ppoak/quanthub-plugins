@@ -6,6 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from common import report
+
 
 def load_env_file(path: str | Path) -> None:
     path = Path(path)
@@ -39,4 +41,5 @@ def parse_dated_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     if args.date is None:
         zone = ZoneInfo(os.getenv("DATABASE_MAINTENANCE_TIMEZONE", "Asia/Shanghai"))
         args.date = datetime.now(zone).date().isoformat()
+    report.business_date(args.date)
     return args

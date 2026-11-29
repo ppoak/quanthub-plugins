@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+if __name__ == "__main__":
+    from common.report import run
+
+    raise SystemExit(run(__file__))
+
 import argparse
 import os
 import time
@@ -332,6 +337,3 @@ def main() -> str:
     print(f"write_done {summary}", flush=True)
     return summary
 
-
-if __name__ == "__main__":
-    main()

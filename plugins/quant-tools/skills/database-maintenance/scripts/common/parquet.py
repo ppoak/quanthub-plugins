@@ -7,6 +7,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from common import report
+
 
 def write_date_file(df: pd.DataFrame, output_path: Path) -> None:
     """Write one Parquet part, with date supplied by the Hive directory."""
@@ -23,6 +25,7 @@ def write_date_snapshot(df: pd.DataFrame, data_root: Path, table_name: str, colu
         raise ValueError(f"Expected exactly one date partition, got {dates}")
     output_path = data_root / table_name / f"date={dates[0].isoformat()}" / "data_0.parquet"
     write_date_file(df[columns], output_path)
+    report.table(table_name, output_path, len(df))
     return output_path
 
 
@@ -58,5 +61,6 @@ def upsert_date_partitions(
                 if path != output_path:
                     path.unlink()
         write_date_file(part_df, output_path)
+        report.table(table_name, output_root, len(part_df))
         written.append(output_path)
     return written
