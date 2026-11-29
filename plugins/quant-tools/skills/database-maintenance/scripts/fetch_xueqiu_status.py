@@ -30,7 +30,6 @@ from common.universe import load_codes_from_quotes_day, normalize_code
 
 from xueqiu.accounts import XueqiuAccount
 from xueqiu.client import (
-    TokenInvalidNotifier,
     XueqiuClient,
     add_xueqiu_auth_args,
     create_runtime,
@@ -125,7 +124,6 @@ def fetch_status_for_code(
     retries: int,
     sleep_seconds: float,
     proxy: str | None,
-    notifier: TokenInvalidNotifier | None,
 ) -> tuple[list[XueqiuStatusRow], int, bool]:
     if max_pages < 1:
         raise ValueError("max_pages must be positive")
@@ -133,7 +131,6 @@ def fetch_status_for_code(
         accounts,
         host="api.xueqiu.com",
         proxy=proxy,
-        notifier=notifier,
         timeout=timeout,
         retries=retries,
         waf_405_message="Xueqiu request blocked by WAF with HTTP 405",
@@ -389,7 +386,7 @@ def main() -> str:
     args = parse_args()
     trade_date = pd.to_datetime(args.date).date().isoformat()
     data_root = Path(args.data_root)
-    accounts, proxy, notifier = create_runtime(account_id=args.account, proxy=args.proxy)
+    accounts, proxy = create_runtime(account_id=args.account, proxy=args.proxy)
 
     codes = args.codes
     if codes is None:
@@ -443,7 +440,6 @@ def main() -> str:
                         retries=args.retries,
                         sleep_seconds=args.sleep,
                         proxy=proxy,
-                        notifier=notifier,
                     ): code
                     for code in batch_codes
                 }

@@ -5,15 +5,10 @@ from base64 import b64encode
 import json
 import os
 import random
-import smtplib
-import ssl
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
-from email.message import EmailMessage
 from typing import Any
 
 from common.universe import normalize_code
@@ -23,42 +18,11 @@ from .accounts import XueqiuAccount, load_accounts, parse_proxy_url
 
 AUTH_ERROR_PATTERNS = ("token", "login", "auth", "unauthorized", "登录", "登陆", "过期", "失效")
 DEFAULT_USER_AGENT = "Xueqiu iPhone 14.91"
-EMAIL_RECIPIENT_ENV = "DATABASE_MAINTENANCE_EMAIL_TO"
 PORTFOLIO_URL = "https://stock.xueqiu.com/v5/stock/portfolio/stock/hasexist.json"
 HOT_INFO_URL = "https://stock.xueqiu.com/v5/stock/hot/info.json"
 HOT_STOCK_LIST_URL = "https://stock.xueqiu.com/v5/stock/hot_stock/list.json"
 STATUS_SEARCH_URL = "https://api.xueqiu.com/query/v1/symbol/search/status.json"
 CUBE_TRADE_URL = "https://api.xueqiu.com/cube/center/awkwardness/getTradeData.json"
-
-
-def smtp_settings() -> tuple[str | None, str | None, str | None, str, int, bool]:
-    sender = os.environ.get("SENDER")
-    password = os.environ.get("EMAIL_PASSWORD")
-    server = os.environ.get("SMTP_SERVER")
-    recipient = os.environ.get(EMAIL_RECIPIENT_ENV, "").strip()
-    port = int(os.environ.get("SMTP_PORT", "465"))
-    use_ssl = os.environ.get("SMTP_USE_SSL", "1").lower() not in {"0", "false", "no"}
-    return sender, password, server, recipient, port, use_ssl
-
-
-def send_email(
-    message: EmailMessage,
-    *,
-    sender: str,
-    password: str,
-    server: str,
-    port: int,
-    use_ssl: bool,
-) -> None:
-    if use_ssl:
-        with smtplib.SMTP_SSL(server, port, timeout=20, context=ssl.create_default_context()) as smtp:
-            smtp.login(sender, password)
-            smtp.send_message(message)
-        return
-    with smtplib.SMTP(server, port, timeout=20) as smtp:
-        smtp.starttls(context=ssl.create_default_context())
-        smtp.login(sender, password)
-        smtp.send_message(message)
 
 
 def optional_int(value: Any) -> int | None:
@@ -84,12 +48,6 @@ def is_auth_error(message: str) -> bool:
     return any(pattern in lowered for pattern in AUTH_ERROR_PATTERNS)
 
 
-def mask_token(token: str) -> str:
-    if len(token) <= 12:
-        return token[:2] + "***"
-    return token[:6] + "..." + token[-6:]
-
-
 def to_xueqiu_symbol(code: str) -> str:
     try:
         ticker, exchange = normalize_code(code).split(".", 1)
@@ -103,45 +61,6 @@ class TokenInvalidError(RuntimeError):
         super().__init__(reason)
         self.token = token
         self.reason = reason
-
-
-class TokenInvalidNotifier:
-    def __init__(self, recipient: str | None = None) -> None:
-        self.recipient = recipient
-        self.sent_tokens: set[str] = set()
-        self.lock = threading.Lock()
-
-    def notify_once(self, token: str, reason: str) -> None:
-        masked = mask_token(token)
-        with self.lock:
-            if token in self.sent_tokens:
-                return
-            self.sent_tokens.add(token)
-        sender, password, server, recipient, port, use_ssl = smtp_settings()
-        recipient = self.recipient or recipient
-        if not sender or not password or not server or not recipient:
-            print(f"token_invalid_email_skipped token={masked} missing_smtp_config=1")
-            return
-        message = EmailMessage()
-        message["From"] = sender
-        message["To"] = recipient
-        message["Subject"] = f"Xueqiu token invalid: {masked}"
-        message.set_content(
-            "\n".join(
-                [
-                    "A Xueqiu token appears to be invalid.",
-                    f"Token: {masked}",
-                    f"Reason: {reason}",
-                    f"Time: {datetime.now(timezone.utc).replace(microsecond=0).isoformat()}",
-                ]
-            )
-        )
-        try:
-            send_email(message, sender=sender, password=password, server=server, port=port, use_ssl=use_ssl)
-        except Exception as exc:  # noqa: BLE001 - notification must not mask the token error.
-            print(f"token_invalid_email_failed token={masked} error={exc}")
-            return
-        print(f"token_invalid_email_sent token={masked} recipient={recipient}")
 
 
 class ExplicitProxyHandler(urllib.request.ProxyHandler):
@@ -173,7 +92,6 @@ class XueqiuClient:
         *,
         host: str,
         proxy: str | None = None,
-        notifier: TokenInvalidNotifier | None = None,
         user_agent: str = DEFAULT_USER_AGENT,
         accept_language: str = "zh-Hans-CN;q=1, en-CN;q=0.9",
         device_id: str | None = "DC27D03A-915A-4630-B430-A0FE52185B7A",
@@ -186,7 +104,6 @@ class XueqiuClient:
         self.accounts = accounts
         if not self.accounts:
             raise ValueError("Xueqiu account token pool is empty")
-        self.notifier = notifier
         self.timeout = timeout
         self.retries = retries
         self.retry_sleep = retry_sleep
@@ -227,7 +144,6 @@ class XueqiuClient:
                 if exc.code == 401:
                     token = account.token
                     reason = f"HTTP {exc.code}"
-                    self._notify_token_invalid(token, reason)
                     raise TokenInvalidError(token, reason) from exc
                 last_error = exc
                 if attempt >= self.retries:
@@ -266,13 +182,8 @@ class XueqiuClient:
             return
         if is_auth_error(message):
             token = selected_token or self.accounts[0].token
-            self._notify_token_invalid(token, message)
             raise TokenInvalidError(token, message)
         raise RuntimeError(f"Xueqiu API error: {message}")
-
-    def _notify_token_invalid(self, token: str, reason: str) -> None:
-        if self.notifier is not None:
-            self.notifier.notify_once(token, reason)
 
     def get_followers(self, xueqiu_symbol: str) -> int | None:
         data = self.get_json(PORTFOLIO_URL, {"symbol": xueqiu_symbol})
@@ -320,7 +231,7 @@ def add_xueqiu_auth_args(parser: argparse.ArgumentParser) -> None:
 
 def create_runtime(
     *, account_id: str | None = None, proxy: str | None = None,
-) -> tuple[list[XueqiuAccount], str | None, TokenInvalidNotifier]:
+) -> tuple[list[XueqiuAccount], str | None]:
     accounts = load_accounts()
     if account_id is not None:
         if account_id not in accounts:
@@ -329,4 +240,4 @@ def create_runtime(
     active = [account for account in accounts.values() if account.token]
     if not active:
         raise ValueError("A registered XUEQIU_ACCOUNT_<ID> with a token is required for collection")
-    return active, proxy or os.environ.get("XUEQIU_PROXY"), TokenInvalidNotifier()
+    return active, proxy or os.environ.get("XUEQIU_PROXY")

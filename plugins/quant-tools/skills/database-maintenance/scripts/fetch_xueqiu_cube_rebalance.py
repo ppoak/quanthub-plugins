@@ -22,7 +22,6 @@ from common.project import configure_project, configured_data_root, parse_dated_
 from common.universe import load_codes_from_quotes_day, normalize_code
 
 from xueqiu.client import (
-    TokenInvalidNotifier,
     XueqiuClient,
     add_xueqiu_auth_args,
     create_runtime,
@@ -179,7 +178,7 @@ def main() -> str:
     args = parse_args()
     universe_date = pd.to_datetime(args.date).date().isoformat()
     data_root = Path(args.data_root)
-    accounts, proxy, notifier = create_runtime(account_id=args.account, proxy=args.proxy)
+    accounts, proxy = create_runtime(account_id=args.account, proxy=args.proxy)
 
     codes = args.codes
     if codes is None:
@@ -192,7 +191,6 @@ def main() -> str:
         accounts,
         host="api.xueqiu.com",
         proxy=proxy,
-        notifier=notifier,
         accept_language="zh-CN,zh-Hans;q=0.9",
         timeout=args.timeout,
         retries=args.retries,
@@ -209,7 +207,6 @@ def main() -> str:
             accounts,
             host="api.xueqiu.com",
             proxy=proxy,
-            notifier=notifier,
             accept_language="zh-CN,zh-Hans;q=0.9",
             timeout=args.failure_retry_timeout,
             retries=args.failure_retry_retries,

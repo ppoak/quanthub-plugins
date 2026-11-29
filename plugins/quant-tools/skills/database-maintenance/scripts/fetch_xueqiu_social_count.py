@@ -134,7 +134,7 @@ def main() -> str:
     args = parse_args()
     trade_date = pd.to_datetime(args.date).date().isoformat()
     data_root = Path(args.data_root)
-    accounts, proxy, notifier = create_runtime(account_id=args.account, proxy=args.proxy)
+    accounts, proxy = create_runtime(account_id=args.account, proxy=args.proxy)
 
     codes = args.codes
     if codes is None:
@@ -148,7 +148,6 @@ def main() -> str:
         accounts,
         host="stock.xueqiu.com",
         proxy=proxy,
-        notifier=notifier,
         device_id=None,
         timeout=args.timeout,
         retries=args.retries,
@@ -170,7 +169,6 @@ def main() -> str:
             accounts,
             host="stock.xueqiu.com",
             proxy=proxy,
-            notifier=notifier,
             device_id=None,
             timeout=args.failure_retry_timeout,
             retries=args.failure_retry_retries,

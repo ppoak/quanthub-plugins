@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
 ACCOUNT_PREFIX = "XUEQIU_ACCOUNT_"
-QQ_OPENID_PREFIX = "XUEQIU_QQ_OPENID_"
+
 LEGACY_KEYS = {
     "XUEQIU_TOKENS", "XUEQIU_TOKEN", "XUEQIU_LOGIN_PHONES", "XUEQIU_LOGIN_EMAILS",
     "XUEQIU_CLASH_NODE_INDICES",
@@ -24,10 +24,10 @@ LEGACY_KEYS = {
 class XueqiuAccount:
     id: str
     phone: str
-    qr_email: str
+    qq_openid: str = field(repr=False)
     proxy_url: str | None = field(repr=False)
     token: str = field(repr=False)
-    qq_openid: str | None = None
+
 
     @property
     def key(self) -> str:
@@ -55,6 +55,8 @@ def _parse_accounts(lines: list[str]) -> dict[str, XueqiuAccount]:
         key = key.strip()
         if not separator or not key or key.startswith("#"):
             continue
+        if key.startswith("XUEQIU_QQ_OPENID_"):
+            raise ValueError("Move the QQ OpenID into field two of the account record")
         if key in entries and key.startswith(ACCOUNT_PREFIX):
             raise ValueError(f"Duplicate Xueqiu configuration key: {key}")
         value = value.strip()
@@ -63,22 +65,7 @@ def _parse_accounts(lines: list[str]) -> dict[str, XueqiuAccount]:
         entries.setdefault(key, value)
 
     accounts: dict[str, XueqiuAccount] = {}
-    bindings: dict[str, str] = {}
-    for key, value in entries.items():
-        if not key.startswith(QQ_OPENID_PREFIX):
-            continue
-        account_id = key[len(QQ_OPENID_PREFIX):]
-        if not re.fullmatch(r"[A-Z0-9_]+", account_id):
-            raise ValueError("Xueqiu QQ OpenID binding IDs must contain uppercase letters, digits or underscores")
-        if value:
-            if any(char in value for char in "\r\n,") or not value.strip():
-                raise ValueError(f"{key} requires one QQ OpenID")
-            bindings[account_id] = value.strip()
-    unknown_bindings = sorted(set(bindings) - {
-        key[len(ACCOUNT_PREFIX):] for key in entries if key.startswith(ACCOUNT_PREFIX)
-    })
-    if unknown_bindings:
-        raise ValueError(f"Xueqiu QQ OpenID binding has no account: {unknown_bindings[0]}")
+
     bound_openids: set[str] = set()
     phones: set[str] = set()
     tokens: set[str] = set()
@@ -90,23 +77,23 @@ def _parse_accounts(lines: list[str]) -> dict[str, XueqiuAccount]:
             raise ValueError("Xueqiu account IDs must contain uppercase letters, digits or underscores")
         parts = [part.strip() for part in value.split(",", 3)]
         if len(parts) != 4:
-            raise ValueError(f"{key} must contain phone, QR email, proxy URL and token")
-        phone, email, proxy_url, token = parts
-        if not re.fullmatch(r"[0-9]{4,}", phone) or not re.fullmatch(r"[^@\s]+@[^@\s]+", email):
-            raise ValueError(f"{key} requires a valid phone and QR email")
+            raise ValueError(f"{key} must contain phone, OpenID, proxy URL and token")
+        phone, qq_openid, proxy_url, token = parts
+        if "@" in qq_openid:
+            raise ValueError(f"{key}: replace the legacy email address with a private QQ OpenID")
+        if not re.fullmatch(r"[0-9]{4,}", phone) or not re.fullmatch(r"[A-Za-z0-9_-]+", qq_openid):
+            raise ValueError(f"{key} requires a phone number and a private QQ OpenID in field two")
         if proxy_url:
             parse_proxy_url(proxy_url, key)
         if phone in phones or (token and token in tokens):
             raise ValueError(f"{key} duplicates another account phone or token")
         phones.add(phone)
         tokens.add(token)
-        qq_openid = bindings.get(account_id)
-        if qq_openid and qq_openid in bound_openids:
-            raise ValueError(f"Xueqiu QQ OpenID is bound to multiple accounts: {qq_openid}")
-        if qq_openid:
-            bound_openids.add(qq_openid)
+        if qq_openid in bound_openids:
+            raise ValueError(f"{key} duplicates another account's QQ OpenID")
+        bound_openids.add(qq_openid)
         accounts[account_id] = XueqiuAccount(
-            account_id, phone, email, proxy_url or None, token, qq_openid,
+            account_id, phone, qq_openid, proxy_url or None, token,
         )
     if not accounts and any(entries.get(key) or os.environ.get(key) for key in LEGACY_KEYS):
         raise ValueError("Migrate the legacy Xueqiu lists to XUEQIU_ACCOUNT_<ID> records")
@@ -191,7 +178,7 @@ def replace_account_token(path: str | Path, account: XueqiuAccount, token: str) 
                 continue
             value = line.rstrip("\r\n")
             newline = line[len(value):]
-            phone, email, proxy_url, old_token = value.split(",", 3)
+            phone, openid, proxy, old_token = value.split(",", 3)
             _, _, raw_value = line.partition("=")
             quote = raw_value.lstrip()[:1]
             suffix = old_token[len(old_token.rstrip()):]
@@ -202,7 +189,7 @@ def replace_account_token(path: str | Path, account: XueqiuAccount, token: str) 
             padding = previous[:len(previous) - len(previous.lstrip())]
             content = previous[len(padding):]
             suffix = content[len(content.rstrip()):] + suffix
-            lines[index] = f"{phone},{email},{proxy_url},{padding}{token}{suffix}{newline}"
+            lines[index] = f"{phone},{openid},{proxy},{padding}{token}{suffix}{newline}"
             break
 
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

@@ -126,14 +126,13 @@ def main() -> str:
     args = parse_args()
     target_date = pd.to_datetime(args.date).date().isoformat()
     data_root = Path(args.data_root)
-    accounts, proxy, notifier = create_runtime(account_id=args.account, proxy=args.proxy)
+    accounts, proxy = create_runtime(account_id=args.account, proxy=args.proxy)
     print(f"fetch_start table={args.table_name} date={target_date} rank_types={args.hot_rank_types}")
 
     client = XueqiuClient(
         accounts,
         host="stock.xueqiu.com",
         proxy=proxy,
-        notifier=notifier,
         device_id=None,
         timeout=args.timeout,
         retries=args.retries,
