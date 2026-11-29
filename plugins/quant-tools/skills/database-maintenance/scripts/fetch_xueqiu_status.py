@@ -126,7 +126,9 @@ def fetch_status_for_code(
     sleep_seconds: float,
     proxy: str | None,
     notifier: TokenInvalidNotifier | None,
-) -> tuple[list[XueqiuStatusRow], int]:
+) -> tuple[list[XueqiuStatusRow], int, bool]:
+    if max_pages < 1:
+        raise ValueError("max_pages must be positive")
     client = XueqiuClient(
         accounts,
         host="api.xueqiu.com",
@@ -173,11 +175,13 @@ def fetch_status_for_code(
             elif created_at_dt < day_begin:
                 should_stop = True
 
-        max_page = optional_int(data.get("maxPage")) or max_pages
-        if should_stop or page >= min(max_pages, max_page):
+        max_page = optional_int(data.get("maxPage"))
+        if should_stop or (max_page is not None and page >= max_page):
             break
+    else:
+        return rows, pages_fetched, True
 
-    return rows, pages_fetched
+    return rows, pages_fetched, False
 
 
 def rows_to_frame(rows: list[XueqiuStatusRow]) -> pd.DataFrame:
@@ -420,6 +424,7 @@ def main() -> str:
         total_rows = 0
         total_pages = 0
         failures: list[tuple[str, str]] = []
+        truncated_codes: set[str] = set()
         part_index = args.part_index
 
         for batch_begin in range(0, len(codes), args.batch_size):
@@ -445,12 +450,16 @@ def main() -> str:
                 for future in as_completed(futures):
                     code = futures[future]
                     try:
-                        rows, pages = future.result()
+                        rows, pages, truncated = future.result()
                         batch_rows.extend(rows)
                         total_pages += pages
+                        if truncated:
+                            truncated_codes.add(code)
                     except Exception as exc:  # noqa: BLE001 - CLI should report and continue.
                         failures.append((code, str(exc)))
 
+            if truncated_codes:
+                report.note("Page limit reached (coverage incomplete)", ", ".join(sorted(truncated_codes)))
             output_path = write_status_part(rows=batch_rows, output_dir=stage, part_index=part_index)
             total_rows += len(batch_rows)
             done = min(batch_begin + len(batch_codes), len(codes))

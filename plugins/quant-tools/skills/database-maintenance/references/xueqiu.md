@@ -74,11 +74,11 @@ uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" 
 ```sh
 uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_social_count.py" --date <YYYY-MM-DD> --data-root data --table-name xueqiu_social_count --workers 2 --sleep 0.2 --timeout 30 --retries 2 --failure-retry-rounds 1 --failure-retry-workers 1 --failure-retry-sleep 1.0 --failure-retry-timeout 30 --failure-retry-retries 3
 uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_hot_rank.py" --date <YYYY-MM-DD> --data-root data --table-name xueqiu_hot_rank --timeout 20 --retries 1 --hot-rank-types 12 22
-uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_status.py" --date <YYYY-MM-DD> --data-root data --table-name xueqiu_status --workers 1 --batch-size 10 --sleep 2 --timeout 30 --retries 2 --candidate-limit 500
+uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_status.py" --date <YYYY-MM-DD> --data-root data --table-name xueqiu_status --workers 1 --batch-size 10 --sleep 2 --timeout 30 --retries 2 --candidate-limit 500 --candidate-hot-limit 300 --candidate-social-limit 300 --candidate-cube-limit 200 --max-pages 50
 uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" --date <YYYY-MM-DD> --data-root data --table-name xueqiu_cube_rebalance --workers 2 --sleep 0.2 --timeout 20 --retries 1 --failure-retry-rounds 1 --failure-retry-workers 1 --failure-retry-sleep 2.0 --failure-retry-timeout 30 --failure-retry-retries 5
 ```
 
-状态采集默认使用候选股票范围，候选来源包括热榜、讨论数和组合调仓活跃度。全市场范围通过 `--full-universe` 显式开启，适合经过评估的专项任务。社交计数使用双 worker 首轮采集，失败证券再以单 worker 和较长间隔重试；成功记录先写入，仍有失败时脚本返回失败状态。组合调仓同样先快速采集，再用保守参数重试失败证券，成功记录先 upsert。
+手工示例依次从热榜、讨论数、调仓活跃度取最多 300、300、200 条，去重后最多采集 500 只，并非保证采满。单只股票翻满 50 页仍未确认到达目标日前一日或来源末页时，结果表的 `Page limit reached (coverage incomplete)` 会列出该股票代码；已采到的评论照常发布。全市场范围通过 `--full-universe` 显式开启，适合经过评估的专项任务。社交计数使用双 worker 首轮采集，失败证券再以单 worker 和较长间隔重试；成功记录先写入，仍有失败时脚本返回失败状态。组合调仓同样先快速采集，再用保守参数重试失败证券，成功记录先 upsert。
 
 状态任务遇到已有日期分区时，确认后用 `--replace-existing` 重跑。新批次先写暂存目录，全部股票采集成功且总行数非零才发布。若进程在发布的两次重命名之间中止，下次运行会先恢复旧分区，再按替换参数处理。社交计数有证券失败，或使用 `--codes`、`--limit` 局部采集时，只按 `(code, date)` 合并成功记录；未采到的股票保留原值。
 
