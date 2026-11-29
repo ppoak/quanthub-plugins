@@ -9,7 +9,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | `scripts/sync_huggingface_bucket.py` | 定义备份白名单与分区范围，生成同步目标。 |
-| `scripts/huggingface/bucket.py` | 生成 Bucket URI，并通过 `hf buckets sync` 执行带重试的同步。 |
+| `scripts/huggingface/bucket.py` | 生成 Bucket URI，通过 `HfApi.sync_bucket` 执行带重试的同步，并读取该次比对的上传和删除数量。 |
 
 
 ## 同步范围
@@ -32,7 +32,7 @@ xueqiu_status
 xueqiu_cube_rebalance
 ```
 
-`quotes_min` 默认从 `2015-01-01` 起按年份同步，命令使用 `hf buckets sync --include date=<YYYY>-*/**` 选择分区。备份范围由数据表白名单和分区配置共同确定。
+`quotes_min` 默认从 `2015-01-01` 起按年份同步，通过 `date=<YYYY>-*/**` 选择分区。备份范围由数据表白名单和分区配置共同确定。
 
 远端对象按下列结构保存：
 
@@ -91,6 +91,6 @@ uv run --locked python "<path-to-skill>/scripts/sync_huggingface_bucket.py" --no
 ## 运行维护
 
 - 备份表名单在 `FULL_TABLES` 中维护，新增来源时同步审核表名与分区范围。
-- 生产同步使用 `hf buckets sync`；目标对象经本地与远端清单核对后再启用远端清理。
+- 未找到待备份表时返回失败，并报告实际检查的数据目录。找到表且比对后无需上传时返回成功。预演只列出计划，不执行上传或删除。
 - 年度 `quotes_min` 同步失败时，使用相同配置重跑；已存在对象由同步工具按对象状态处理。
 - 将 Hugging Face token 保存在 `.env`，并将数据和凭据保留在 Git 忽略范围。

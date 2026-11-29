@@ -21,6 +21,7 @@ from pathlib import Path
 
 
 from common.project import load_env_file
+from common import report
 
 from xueqiu.accounts import XueqiuAccount, load_accounts, replace_account_token
 from xueqiu.login import (
@@ -201,7 +202,7 @@ def check_accounts(
 ) -> bool:
     accounts = load_accounts(env_path)
     if not accounts:
-        print("xueqiu_relogin_skipped reason=no_configured_accounts")
+        report.skip("No accounts configured; account verification was not performed")
         return True
     proxy = os.environ.get("XUEQIU_PROXY")
     validation_timeout = int(os.environ.get("XUEQIU_RELOGIN_VERIFY_TIMEOUT", "20"))
@@ -236,6 +237,8 @@ def check_accounts(
             success = False
             continue
         print(f"xueqiu_account_check_success account={account.id} username={username}")
+    if not success:
+        report.fail("One or more Xueqiu accounts failed verification")
     return success
 
 

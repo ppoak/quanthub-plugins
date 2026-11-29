@@ -5,6 +5,7 @@ import datetime as dt
 import os
 from pathlib import Path
 
+from common import report
 from common.project import configure_project, configured_data_root
 from huggingface.bucket import SyncTarget, destination_uri, run_sync_target
 
@@ -61,14 +62,14 @@ def build_targets(data_root: Path, bucket_id: str, remote_prefix: str, start_dat
         if selected_tables and table not in selected_tables:
             continue
         source = data_root / table
-        if source.exists():
+        if source.is_dir():
             targets.append(SyncTarget(name=table, source=source, destination=destination_uri(bucket_id, remote_prefix, table)))
         else:
             print(f"Skipping missing table directory: {source.as_posix()}")
 
     if not selected_tables or "quotes_min" in selected_tables:
         source = data_root / "quotes_min"
-        if source.exists():
+        if source.is_dir():
             current_year = dt.date.today().year
             for year in range(start_date.year, current_year + 1):
                 include = f"date={year}-*/**"
@@ -85,7 +86,7 @@ def build_targets(data_root: Path, bucket_id: str, remote_prefix: str, start_dat
     return targets
 
 
-def main() -> None:
+def main() -> int:
     repo_root = configure_project()
     args = parse_args()
     if not args.bucket_id:
@@ -102,6 +103,10 @@ def main() -> None:
     start_date = dt.date.fromisoformat(args.quotes_min_start_date)
     selected_tables = set(args.include_table or [])
     targets = build_targets(data_root, args.bucket_id, args.remote_prefix, start_date, selected_tables)
+    if not targets:
+        report.note("Data directory checked", data_root.as_posix())
+        report.fail("No backup table directories matched the selected scope")
+        return 1
     print(f"Bucket: {args.bucket_id}")
     print(f"Remote prefix: {args.remote_prefix.strip('/')}")
     print(f"Data root: {data_root.as_posix()}")
@@ -110,7 +115,7 @@ def main() -> None:
         suffix = f" include={target.include}" if target.include else ""
         print(f"Target {target.name}: {target.source.as_posix()} -> {target.destination}{suffix}")
     for target in targets:
-        run_sync_target(
+        uploads, deletes = run_sync_target(
             target,
             token=token,
             dry_run=args.dry_run,
@@ -118,6 +123,10 @@ def main() -> None:
             max_retries=args.max_retries,
             retry_sleep_seconds=args.retry_sleep_seconds,
         )
+        action = "Dry run" if args.dry_run else "Sync"
+        changes = f"uploads={uploads}" if uploads else "no upload needed"
+        report.note(target.name, f"{target.source} -> {target.destination}; {action}: {changes}, deletes={deletes}")
+    return 0
 
 
 if __name__ == "__main__":
