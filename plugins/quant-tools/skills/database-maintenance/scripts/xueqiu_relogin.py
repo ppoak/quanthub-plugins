@@ -61,6 +61,25 @@ class QQReloginChannel(Protocol):
 
     def bind_controller(self, controller: QQReloginController) -> object: ...
 
+    def close(self) -> object: ...
+
+
+def connect_bound_qq(openid: str) -> tuple[QQReloginChannel, str]:
+    """Connect the configured QQ binding without importing the gateway eagerly."""
+    try:
+        from xueqiu.qq_transport import connect_channel
+        channel = connect_channel(openid)
+    except Exception as exc:
+        raise ReloginFailed(f"QQ channel connection failed ({type(exc).__name__})") from exc
+    session_key = str(getattr(channel, "session_key", "")).strip()
+    if not session_key:
+        try:
+            channel.close()
+        except Exception:
+            pass
+        raise ReloginFailed("QQ channel did not provide a session key")
+    return channel, session_key
+
 
 def send_qr_email(
     phone: str,
@@ -283,7 +302,11 @@ def playwright_relogin(
     if accounts.get(account.id) != account:
         raise ReloginFailed(f"{account.key} changed before browser login")
     phones = {item.phone for item in accounts.values()}
-    qq_openid = (qq_openid or os.environ.get(f"XUEQIU_QQ_OPENID_{account.id}") or "").strip()
+    qq_openid = (qq_openid or account.qq_openid or "").strip()
+    qq_channel_owned = False
+    if qq_channel is None and qq_openid:
+        qq_channel, qq_session_key = connect_bound_qq(qq_openid)
+        qq_channel_owned = True
     qq_sender = qq_channel
     if qq_sender is not None and (not qq_openid or not qq_session_key):
         raise ReloginFailed("QQ relogin requires a bound OpenID and session key")
@@ -512,6 +535,11 @@ def playwright_relogin(
         finally:
             if qq_controller is not None and qq_run is not None:
                 qq_controller.finish(qq_run.run_id)
+            if qq_channel_owned and qq_channel is not None:
+                try:
+                    qq_channel.close()
+                except Exception as exc:
+                    log_progress("qq_channel_cleanup_failed", error_type=type(exc).__name__)
             try:
                 context.close()
             except Exception as exc:
@@ -519,7 +547,7 @@ def playwright_relogin(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run an email-assisted Xueqiu re-login.")
+    parser = argparse.ArgumentParser(description="Run a configured QQ or email-assisted Xueqiu re-login.")
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("phone", nargs="?", help="Registered Xueqiu login phone")
     target.add_argument("--account", help="Registered XUEQIU_ACCOUNT_<ID> suffix")

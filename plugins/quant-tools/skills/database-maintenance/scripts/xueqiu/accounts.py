@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import SplitResult, urlsplit
 
 ACCOUNT_PREFIX = "XUEQIU_ACCOUNT_"
+QQ_OPENID_PREFIX = "XUEQIU_QQ_OPENID_"
 LEGACY_KEYS = {
     "XUEQIU_TOKENS", "XUEQIU_TOKEN", "XUEQIU_LOGIN_PHONES", "XUEQIU_LOGIN_EMAILS",
     "XUEQIU_CLASH_NODE_INDICES",
@@ -26,6 +27,7 @@ class XueqiuAccount:
     qr_email: str
     proxy_url: str | None = field(repr=False)
     token: str = field(repr=False)
+    qq_openid: str | None = None
 
     @property
     def key(self) -> str:
@@ -61,6 +63,23 @@ def _parse_accounts(lines: list[str]) -> dict[str, XueqiuAccount]:
         entries.setdefault(key, value)
 
     accounts: dict[str, XueqiuAccount] = {}
+    bindings: dict[str, str] = {}
+    for key, value in entries.items():
+        if not key.startswith(QQ_OPENID_PREFIX):
+            continue
+        account_id = key[len(QQ_OPENID_PREFIX):]
+        if not re.fullmatch(r"[A-Z0-9_]+", account_id):
+            raise ValueError("Xueqiu QQ OpenID binding IDs must contain uppercase letters, digits or underscores")
+        if value:
+            if any(char in value for char in "\r\n,") or not value.strip():
+                raise ValueError(f"{key} requires one QQ OpenID")
+            bindings[account_id] = value.strip()
+    unknown_bindings = sorted(set(bindings) - {
+        key[len(ACCOUNT_PREFIX):] for key in entries if key.startswith(ACCOUNT_PREFIX)
+    })
+    if unknown_bindings:
+        raise ValueError(f"Xueqiu QQ OpenID binding has no account: {unknown_bindings[0]}")
+    bound_openids: set[str] = set()
     phones: set[str] = set()
     tokens: set[str] = set()
     for key, value in entries.items():
@@ -81,8 +100,13 @@ def _parse_accounts(lines: list[str]) -> dict[str, XueqiuAccount]:
             raise ValueError(f"{key} duplicates another account phone or token")
         phones.add(phone)
         tokens.add(token)
+        qq_openid = bindings.get(account_id)
+        if qq_openid and qq_openid in bound_openids:
+            raise ValueError(f"Xueqiu QQ OpenID is bound to multiple accounts: {qq_openid}")
+        if qq_openid:
+            bound_openids.add(qq_openid)
         accounts[account_id] = XueqiuAccount(
-            account_id, phone, email, proxy_url or None, token,
+            account_id, phone, email, proxy_url or None, token, qq_openid,
         )
     if not accounts and any(entries.get(key) or os.environ.get(key) for key in LEGACY_KEYS):
         raise ValueError("Migrate the legacy Xueqiu lists to XUEQIU_ACCOUNT_<ID> records")

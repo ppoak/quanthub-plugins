@@ -1,6 +1,6 @@
 # 雪球 QQ 续登
 
-命令行入口默认仍使用邮件。插件提供 QQ 私聊刷新和取消的控制逻辑，但单独配置 OpenID 不会启用 QQ；部署方还需要在 Gateway 侧接入适配器。本文说明该接口及其授权边界。
+为账号配置 QQ OpenID 后，命令行入口和外部调度入口会通过 Gateway 侧的 `xueqiu.qq_transport.connect_channel(openid)` 使用 QQ 私聊发送二维码，并接收刷新和取消控制；未配置绑定的账号继续使用邮件。本文说明该接口及其授权边界。
 
 ## 安全约束
 
@@ -23,27 +23,29 @@ OpenID 不写入 Git，也不要把它当成 QQ 昵称或 QQ 数字号。账号�
 
 ## Hermes QQ 适配边界
 
-当前 Hermes QQ 适配器公开了以下可复用能力：
+已安装 Hermes 0.23.5 的 QQ adapter 实际提供了：
 
-- `QQAdapter.set_interaction_callback(callback)` 接收 `INTERACTION_CREATE`；
-- `QQAdapter.send_with_keyboard(...)` 发送按钮卡片；
-- `QQAdapter.send_image_file(...)` 发送二维码图片；
-- `InteractionEvent` 提供 `scene`、`operator_openid`、`button_data` 等字段。
+- `QQAdapter.set_interaction_callback(callback)` 接收已 ACK 的 `INTERACTION_CREATE`；
+- `QQAdapter.send_with_keyboard(...)` 发送原生按钮卡片，按钮 action `type=1`；
+- `QQAdapter.send_image(...)` / `send_image_file(...)` 发送原生二维码；
+- `InteractionEvent` 提供 `scene`、`operator_openid`、`button_data`。
 
-但通用 Hermes 插件上下文没有公开“取得现有 QQAdapter 实例并绑定回调”的 hook。插件不能通过 `register_hook`、`post_message` 或私有全局变量伪造这个连接，否则会绕过平台权限和卸载生命周期。因此本仓库提供的是 adapter-neutral 的 `xueqiu.qq_relogin.QQReloginController` 和 `QQReloginChannel` 边界；部署方需要在 Hermes QQ 适配器所属的受支持集成层显式实现 `bind_controller`、`send_qr` 和 `send_controls`。没有这层公开接线时，脚本继续使用邮件二维码和 `刷新` 回复，不会假装 QQ 已启用。
+本工作树新增 `xueqiu/qq_transport.py`（CLI 同步 client）和 `xueqiu/qq_gateway.py`（Gateway bridge）。CLI 通过 `connect_channel(openid)` 连接当前 profile 的 `XUEQIU_QQ_SOCKET`，默认 `$HERMES_HOME/xueqiu/xueqiu-qq-gateway.sock`。socket 为当前 OS 用户、权限 0600 的 AF_UNIX；每个 run 另有随机 HMAC secret。QQ 原生按钮只在 `c2c`、绑定 OpenID、已登记 run 且签名正确时转发给 CLI；格式错误、未知、过期、群聊、其他用户或连接不可用时不调用普通 callback/model。非本前缀的原生按钮仍交给原 adapter callback。
 
-接线时使用 `QQReloginInteractionBridge`，把 QQ adapter 事件转换为 `QQReloginEvent`。`session_key_for_event` 必须读取适配器为该真实事件计算的 session key，不能直接填入 run 的 key 作为“校验”：
+激活需要在 Gateway 的 QQ 平台插件中显式接线，不能仅靠项目插件目录自动替换已安装平台：
 
 ```python
-bridge = QQReloginInteractionBridge(
-    controller,
-    session_key_for_event=adapter_session_key_for_event,
-)
-# Route only this integration's button events to the bridge.
-await bridge(event)
+from xueqiu.qq_gateway import install_xueqiu_gateway
+
+bridge = install_xueqiu_gateway(adapter)
+await bridge.start()          # adapter.connect() 后、开始接收事件前
+# ... gateway shutdown:
+await bridge.close()
 ```
 
-不要把 controller 放入全局单例；不要只校验按钮文字；不要接受群聊或没有 session key 的事件。
+若部署环境要求平台工厂替换，使用同一 `QQAdapter` 实例并调用上述 bridge；不要编辑 Hermes 安装目录。`send_qr` 发送本地 PNG 的原生图片消息，过期后 `send_controls` 发送 `type=1` callback keyboard，不把按钮当作聊天输入。QQ App ID、Client Secret 仍由 Hermes profile 配置管理；雪球 Token 只留在项目 `.env`。
+
+通用 Hermes 插件上下文不应通过 `register_hook`、`post_message` 或私有全局变量伪造连接。绑定已配置但 socket 连接失败时，脚本直接失败，不降级为邮件，避免二维码发给错误通道。
 
 ## 离线验证
 
