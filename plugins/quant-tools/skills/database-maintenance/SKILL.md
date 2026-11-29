@@ -60,12 +60,13 @@ uv run --locked python "<path-to-skill>/scripts/fetch_ricequant.py"
 | `xueqiu_relogin` | `scripts/xueqiu_relogin.py --check-accounts` |
 | `huggingface_backup` | `scripts/sync_huggingface_bucket.py` |
 
-六个 EastMoney 和雪球采集脚本省略 `--date` 时，使用 `DATABASE_MAINTENANCE_TIMEZONE`（默认 `Asia/Shanghai`）下的当天。跨午夜处理上一日数据时，请显式传 `--date YYYY-MM-DD`；该参数不保证实时接口能返回历史快照。
+六个 EastMoney 和雪球采集脚本省略 `--date` 时，使用 `DATABASE_MAINTENANCE_TIMEZONE`（默认 `Asia/Shanghai`）下的启动日。调度时应固定计划业务日，检查和采集都传同一个 `--date YYYY-MM-DD`，重试时不按当前时间重算。只有来源能返回并核实目标日的数据才可跨日补采；对实时异动、热榜等快照，错过采集窗口应报告漏跑，不把当前快照写入历史分区。RiceQuant 不接受 `--date`，须核对导出包的实际日期。
 
 ## Hermes 调度迁移
 
 - 在部署机上直接调用表中的脚本。运行时间、交易日判断、任务先后、整项重跑、日志收集和任务结果通知由外部编排负责。
-- 如需保持原运行条件，只在 A 股交易日触发盘中异动、雪球组合调仓和 RiceQuant。依赖 `quotes_day` 的任务要等对应数据可用；雪球状态依赖热榜、讨论数和调仓候选，备份应在本批次入库完成后运行。
+- 在东财盘中异动、雪球组合调仓和 RiceQuant 前，用项目 Python 执行 `scripts/check_trading_day.py --date YYYY-MM-DD`。它读取本地安装的上交所（XSHG）日历：退出码 `0` 才继续，`1` 表示休市，正常跳过；`2` 表示参数错误、依赖缺失或日历不可用，停止并报错。覆盖期外应更新日历依赖，不得按周一至周五猜测。
+- 依赖 `quotes_day` 的任务要等对应数据可用；雪球状态依赖热榜、讨论数和调仓候选，备份应在本批次入库完成后运行。
 - 以进程退出码判断执行结果，并检查下游所需分区是否已产出。脚本不再写旧的上游就绪文件，也不发送统一任务摘要邮件；雪球二维码邮件和 Token 失效提醒仍由来源脚本处理。
 
 ## 验证
