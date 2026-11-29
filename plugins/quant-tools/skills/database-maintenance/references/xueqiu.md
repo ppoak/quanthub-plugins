@@ -80,7 +80,7 @@ uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" 
 
 状态采集默认使用候选股票范围，候选来源包括热榜、讨论数和组合调仓活跃度。全市场范围通过 `--full-universe` 显式开启，适合经过评估的专项任务。社交计数使用双 worker 首轮采集，失败证券再以单 worker 和较长间隔重试；成功记录先写入，仍有失败时脚本返回失败状态。组合调仓同样先快速采集，再用保守参数重试失败证券，成功记录先 upsert。
 
-状态任务遇到已有日期分区时，确认后用 `--replace-existing` 重跑。
+状态任务遇到已有日期分区时，确认后用 `--replace-existing` 重跑。新批次先写暂存目录，全部股票采集成功且总行数非零才发布。若进程在发布的两次重命名之间中止，下次运行会先恢复旧分区，再按替换参数处理。社交计数有证券失败，或使用 `--codes`、`--limit` 局部采集时，只按 `(code, date)` 合并成功记录；未采到的股票保留原值。
 
 ## 雪球重登录
 
@@ -150,5 +150,5 @@ uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --check-accou
 ## 故障处理
 
 - HTTP 405 按可能的 WAF 限制排查；先降低并发、增加请求间隔，再确认 Token 和该账号使用的代理连通性。
-- 任务从最后完成批次恢复，重跑前先处理当前失败条件。
+- 状态任务重跑时重新采集，不续写中断的批次。
 - 生产 token 保持失效提醒可用。

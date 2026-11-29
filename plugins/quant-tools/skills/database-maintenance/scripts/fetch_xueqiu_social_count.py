@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from common.parquet import write_date_snapshot
+from common.parquet import upsert_date_partitions, write_date_snapshot
 from common.project import configure_project, configured_data_root, parse_dated_args
 from common.universe import load_codes_from_quotes_day, normalize_code
 
@@ -191,12 +191,15 @@ def main() -> str:
         all_rows.extend(retry_rows)
 
     df = rows_to_frame(all_rows)
-    output_path = write_date_snapshot(
-        df,
-        data_root,
-        args.table_name,
-        ["code", "date", "followers", "discussions", "ingested_at"],
-    )
+    if df.empty:
+        raise RuntimeError("No social counts fetched; partition not updated")
+    if remaining_failures or args.codes is not None or args.limit is not None:
+        [output_path] = upsert_date_partitions(
+            df.drop_duplicates(["code", "date"], keep="last"), data_root, args.table_name,
+            merge_rows=lambda combined: combined.drop_duplicates(["code", "date"], keep="last"),
+        )
+    else:
+        output_path = write_date_snapshot(df, data_root, args.table_name, list(df.columns))
     summary = f"date={trade_date}; table={args.table_name}; symbols={len(codes)}; rows={len(df)}"
 
     print(f"write_done table={args.table_name} path={output_path.as_posix()} rows={len(df)}")

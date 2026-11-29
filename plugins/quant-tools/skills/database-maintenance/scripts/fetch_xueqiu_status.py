@@ -13,6 +13,7 @@ import random
 import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from filelock import FileLock
 
 from common import report
 from common.parquet import write_date_file
@@ -230,36 +232,35 @@ def write_status_part(
     return output_path
 
 
-def clear_existing_parts(output_dir: Path) -> None:
-    if not output_dir.exists():
-        return
-    for path in output_dir.glob("*.parquet"):
-        path.unlink()
-
-
-def backup_output_dir(output_dir: Path) -> Path | None:
-    if not output_dir.exists():
-        return None
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    backup_dir = output_dir.parent / f"{output_dir.name}.__backup_{timestamp}"
-    shutil.move(str(output_dir), str(backup_dir))
-    print(f"replace_existing_backup path={backup_dir.as_posix()}", flush=True)
-    return backup_dir
-
-
-def restore_output_backup(output_dir: Path, backup_dir: Path | None) -> None:
-    if backup_dir is None or not backup_dir.exists():
-        return
-    if output_dir.exists():
-        shutil.rmtree(output_dir)
-    shutil.move(str(backup_dir), str(output_dir))
-    print(f"replace_existing_backup_restored path={output_dir.as_posix()}", flush=True)
-
-
-def remove_output_backup(backup_dir: Path | None) -> None:
-    if backup_dir is not None and backup_dir.exists():
-        shutil.rmtree(backup_dir)
-        print(f"replace_existing_backup_removed path={backup_dir.as_posix()}", flush=True)
+@contextmanager
+def staged_partition(output_dir: Path, replace_existing: bool):
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    stage = output_dir.with_name(f".{output_dir.name}.stage")
+    backup = output_dir.with_name(f".{output_dir.name}.backup")
+    with FileLock(output_dir.with_name(f".{output_dir.name}.lock"), timeout=0):
+        # Recover either side of an interrupted two-rename publication.
+        if backup.exists():
+            if output_dir.exists():
+                shutil.rmtree(backup)
+            else:
+                backup.rename(output_dir)
+        if stage.exists():
+            shutil.rmtree(stage)
+        if not replace_existing and any(output_dir.glob("*.parquet")):
+            raise FileExistsError(f"Existing partition requires --replace-existing: {output_dir}")
+        stage.mkdir()
+        try:
+            yield stage
+            if output_dir.exists():
+                output_dir.rename(backup)
+            stage.rename(output_dir)
+        finally:
+            if backup.exists() and not output_dir.exists():
+                backup.rename(output_dir)
+            if stage.exists():
+                shutil.rmtree(stage)
+        if backup.exists():
+            shutil.rmtree(backup)
 
 
 def latest_partition_dir(data_root: Path, table_name: str, trade_date: str) -> tuple[str, Path] | None:
@@ -409,17 +410,7 @@ def main() -> str:
         codes = codes[args.start_index :]
 
     output_dir = data_root / args.table_name / f"date={trade_date}"
-    backup_dir = None
-    had_existing_output = output_dir.exists()
-    existing_parts = list(output_dir.glob("*.parquet")) if output_dir.exists() else []
-    if existing_parts and not args.replace_existing:
-        raise FileExistsError(
-            f"Refusing to replace existing partition without --replace-existing: {output_dir.as_posix()}"
-        )
-    if args.replace_existing:
-        backup_dir = backup_output_dir(output_dir)
-
-    try:
+    with staged_partition(output_dir, args.replace_existing) as stage:
         print(
             f"fetch_start date={trade_date} symbols={len(codes)} workers={args.workers} "
             f"max_pages={args.max_pages} start_index={args.start_index} part_index={args.part_index}",
@@ -460,7 +451,7 @@ def main() -> str:
                     except Exception as exc:  # noqa: BLE001 - CLI should report and continue.
                         failures.append((code, str(exc)))
 
-            output_path = write_status_part(rows=batch_rows, output_dir=output_dir, part_index=part_index)
+            output_path = write_status_part(rows=batch_rows, output_dir=stage, part_index=part_index)
             total_rows += len(batch_rows)
             done = min(batch_begin + len(batch_codes), len(codes))
             print(
@@ -479,16 +470,11 @@ def main() -> str:
                 print(f"failed code={code} error={message}")
             raise RuntimeError(f"Failed to fetch {len(failures)} of {len(codes)} symbols")
 
-        remove_output_backup(backup_dir)
+        if not total_rows:
+            report.fail("No status rows; partition not published")
+            raise ValueError("No status rows")
 
-        report.table(args.table_name, output_dir, total_rows)
-        summary = f"path={output_dir.as_posix()}; rows={total_rows}; pages={total_pages}; parts={part_index}"
-        print(f"write_done {summary}", flush=True)
-        return summary
-    except Exception:
-        if backup_dir is None and not had_existing_output and output_dir.exists():
-            shutil.rmtree(output_dir)
-            print(f"partial_output_removed path={output_dir.as_posix()}", flush=True)
-        else:
-            restore_output_backup(output_dir, backup_dir)
-        raise
+    report.table(args.table_name, output_dir, total_rows)
+    summary = f"path={output_dir.as_posix()}; rows={total_rows}; pages={total_pages}; parts={part_index}"
+    print(f"write_done {summary}", flush=True)
+    return summary
