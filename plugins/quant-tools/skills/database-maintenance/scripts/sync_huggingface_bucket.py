@@ -39,8 +39,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--include-table", action="append", choices=ALL_TABLES)
     parser.add_argument(
         "--delete-remote-extra", action=argparse.BooleanOptionalAction,
-        default=os.getenv("HUGGINGFACE_BACKUP_DELETE_REMOTE_EXTRA", "0").strip().lower() in {"1", "true", "yes", "on"},
-        help="Delete extra remote objects. Defaults to off unless enabled in project settings.",
+        default=False,
+        help="Delete extra remote objects only when explicitly requested for this run.",
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--max-retries", type=int, default=int(os.getenv("HUGGINGFACE_BACKUP_MAX_RETRIES", "5")))
