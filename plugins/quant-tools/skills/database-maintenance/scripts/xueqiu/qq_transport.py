@@ -98,7 +98,7 @@ class QQReloginChannel:
             while not self._closed:
                 chunk = self._sock.recv(4096)
                 if not chunk:
-                    return
+                    break
                 buffer.extend(chunk)
                 while b"\n" in buffer:
                     line, _, remainder = bytes(buffer).partition(b"\n")
@@ -109,6 +109,8 @@ class QQReloginChannel:
                     else:
                         self._responses.put(message)
         except (OSError, ValueError, TypeError):
+            pass
+        finally:
             if not self._closed:
                 self._responses.put({"ok": False, "error": "QQ gateway connection closed"})
 
@@ -119,6 +121,8 @@ class QQReloginChannel:
                   "session_key": self.session_key, "action": message.get("action", "")}
         signature = str(message.get("signature") or "")
         if not hmac.compare_digest(_sign(self._callback_secret, fields), signature):
+            return
+        if message.get("openid") != self.openid or message.get("session_key") != self.session_key or parse_callback_data(str(message.get("button_data", ""))) != (self._run_id, fields["action"]):
             return
         from .qq_relogin import QQReloginEvent
         event = QQReloginEvent(
@@ -143,36 +147,37 @@ class QQReloginChannel:
         message = {"kind": "request", "operation": operation, "openid": self.openid, **payload}
         with self._lock:
             _write_line(self._sock, message)
-        result = self._take_response()
-        if not result.get("ok"):
+            try:
+                result = self._take_response()
+            except QQTransportError:
+                self._closed = True
+                self._sock.shutdown(socket.SHUT_RDWR)
+                self._sock.close()
+                raise
+        if result.get("ok") is not True:
             raise QQTransportError(str(result.get("error") or "gateway rejected request"))
         return result
 
-    def send_qr(self, openid: str, qr_path: Path, *, run_id: str, session_key: str) -> object:
-        if str(openid) != self.openid or str(session_key) != self.session_key:
+    def _send(self, operation, openid, run_id, session_key, **payload):
+        if str(openid) != self.openid or session_key != self.session_key or not run_id:
             raise QQTransportError("QQ relogin channel identity changed")
         if self._run_id is not None and self._run_id != run_id:
             raise QQTransportError("QQ relogin run id changed")
-        self._run_id = str(run_id)
-        callback_fields = {
-            "run_id": self._run_id, "openid": self.openid,
-            "session_key": self.session_key,
-        }
-        self._request(
-            "send_qr", run_id=self._run_id, session_key=self.session_key,
-            qr_path=str(Path(qr_path).resolve()),
-            callback_secret=base64.urlsafe_b64encode(self._callback_secret).decode(),
-            callback_signature=_sign(self._callback_secret, callback_fields),
-        )
-        return None
+        self._run_id = run_id
+        binding = {"run_id": run_id, "openid": self.openid, "session_key": session_key}
+        receipt = self._request(operation, **binding, **payload,
+                                callback_secret=base64.urlsafe_b64encode(self._callback_secret).decode(),
+                                callback_signature=_sign(self._callback_secret, binding))
+        if not receipt.get("message_id"):
+            raise QQTransportError("Missing QQ message receipt")
+        return receipt
 
-    def send_controls(self, payload: dict[str, object]) -> object:
-        run_id = str(payload.get("run_id") or self._run_id or "")
-        session_key = str(payload.get("session_key") or self.session_key)
-        if not run_id or session_key != self.session_key:
-            raise QQTransportError("QQ relogin controls are not bound to this channel")
-        self._request("send_controls", run_id=run_id, session_key=session_key)
-        return None
+    def send_qr(self, openid: str, qr_path: Path, *, run_id: str, session_key: str) -> dict:
+        return self._send("send_qr", openid, run_id, session_key, qr_path=str(qr_path.resolve()))
+
+    def send_controls(self, payload: dict[str, object]) -> dict:
+        return self._send("send_controls", payload.get("openid", self.openid),
+                          payload.get("run_id") or self._run_id, payload.get("session_key", self.session_key))
 
     def bind_controller(self, controller: object) -> object:
         # Controller callbacks remain in the CLI process. The gateway only forwards
@@ -185,8 +190,7 @@ class QQReloginChannel:
             return
         self._closed = True
         try:
-            with self._lock:
-                _write_line(self._sock, {"kind": "request", "operation": "close", "openid": self.openid})
+            self._sock.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         finally:
@@ -206,13 +210,16 @@ def connect_channel(openid: str, *, socket_path: str | Path | None = None, timeo
         sock.connect(str(path))
         sock.settimeout(None)
         return QQReloginChannel(sock, value)
+    except QQTransportError:
+        sock.close()
+        raise
     except OSError as exc:
         sock.close()
         raise QQTransportError(f"QQ gateway socket unavailable: {path}") from exc
 
 
 def _verify_socket_owner(path: Path) -> None:
-    st = path.stat()
+    st = path.lstat()
     if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600:
         raise QQTransportError("QQ gateway socket has unsafe owner, type, or permissions")
 
@@ -221,6 +228,7 @@ def _verify_socket_owner(path: Path) -> None:
 # Hermes. The adapter extension imports this module and calls these functions.
 class GatewayRun:
     def __init__(self, *, run_id: str, openid: str, session_key: str, secret: bytes, writer: Any) -> None:
+        self.seen_clicks: set[str] = set()
         self.run_id, self.openid, self.session_key, self.secret, self.writer = run_id, openid, session_key, secret, writer
 
     def verify(self, action: str, signature: str) -> bool:
