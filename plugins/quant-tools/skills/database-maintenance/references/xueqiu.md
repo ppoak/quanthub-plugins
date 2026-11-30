@@ -125,7 +125,7 @@ uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --account 065
 uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --check-accounts
 ```
 
-单账号续登可使用 `--account <ID>` 或已登记的完整手机号。`XUEQIU_RELOGIN_VERIFY_TIMEOUT` 控制单次验号请求，不限制扫码等待的总时长。
+单账号续登可使用 `--account <ID>`。`XUEQIU_RELOGIN_VERIFY_TIMEOUT` 控制单次验号请求，不限制扫码等待的总时长。
 
 ## 故障处理
 
