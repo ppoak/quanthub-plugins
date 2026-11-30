@@ -1,3 +1,0 @@
-name: xueqiu-qq-bridge
-description: Attach the local relogin bridge to the existing QQ adapter.
-events: ["gateway:startup"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -165,78 +166,94 @@ def open_qr_login(page) -> None:
     page.get_by_text("二维码登录", exact=True).filter(visible=True).first.click(timeout=30_000)
 
 
-def _qr_wrapper(page, deadline: float | None = None):
-    wrapper = page.locator('[class*="index_qrcode__wrapper"]').first
-    wrapper.wait_for(state="visible", timeout=request_timeout(20, deadline) * 1000)
-    return wrapper
+QR_WRAPPER = '[class*="index_qrcode__wrapper"]'
+QR_EXPIRED = r"刷新二维码|已(?:经)?(?:失效|过期)|二维码(?:失效|过期)|^(?:失效|过期)$"
 
 
-def capture_qr(page, output_dir: Path, sequence: int, *, deadline: float | None = None) -> Path:
-    wrapper = _qr_wrapper(page, deadline)
-    canvas = wrapper.locator("canvas").first
-    canvas.wait_for(state="visible", timeout=request_timeout(20, deadline) * 1000)
-    page.wait_for_function(
-        """() => {
-            const wrapper = document.querySelector('[class*="index_qrcode__wrapper"]');
-            if (!wrapper || /刷新二维码|失效/.test(wrapper.innerText)) return false;
-            const c = wrapper.querySelector('canvas');
-            if (!c || !c.width || !c.height) return false;
-            const p = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
-            for (let i = 0; i < p.length; i += 4) {
-                if (p[i] < 80 && p[i + 3] > 0) return true;
-            }
-            return false;
-        }""",
-        timeout=request_timeout(20, deadline) * 1000,
+def qr_expired(state: str) -> bool:
+    return re.search(QR_EXPIRED, state.strip()) is not None
+
+
+# Read the visible canvas and capture its module grid in one browser operation.
+# Comparing modules ignores PNG encoding, display size, margins and overlays.
+_QR_SNAPSHOT = """({selector, expired, seen}) => {
+    const wrapper = Array.from(document.querySelectorAll(selector)).reverse().find(
+        el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+    if (!wrapper || new RegExp(expired).test(wrapper.innerText.trim())) return false;
+    const canvas = wrapper.querySelector('canvas');
+    if (!canvas || !canvas.getClientRects().length || !canvas.width || !canvas.height) return false;
+    const {width: w, height: h} = canvas;
+    const data = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+    const dark = (x, y) => {
+        const i = 4 * (y * w + x);
+        return data[i + 3] > 127 && data[i] < 128;
+    };
+    let left = w, right = -1, top = h, bottom = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dark(x, y)) {
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+    }
+    if (right < left) return false;
+    let run = 0;
+    while (left + run <= right && dark(left + run, top)) run++;
+    const width = right - left + 1, height = bottom - top + 1;
+    const size = 17 + 4 * Math.round((7 * width / run - 17) / 4);
+    if (!Number.isFinite(size) || size < 21 || size > 177) return false;
+    const cell = (x, y) => dark(left + Math.floor((x + .5) * width / size),
+                                 top + Math.floor((y + .5) * height / size));
+    for (const [ox, oy] of [[0, 0], [size - 7, 0], [0, size - 7]]) {
+        for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) {
+            const radius = Math.max(Math.abs(x - 3), Math.abs(y - 3));
+            if (cell(ox + x, oy + y) !== (radius !== 2)) return false;
+        }
+    }
+    let grid = '';
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) grid += cell(x, y) ? '1' : '0';
+    if (seen.includes(grid)) return false;
+    const image = document.createElement('canvas');
+    image.width = image.height = Math.max(w, h) + 2 * Math.ceil(4 * width / size);
+    const ctx = image.getContext('2d');
+    ctx.fillStyle = 'white'; ctx.fillRect(0, 0, image.width, image.height);
+    ctx.drawImage(canvas, (image.width - w) >> 1, (image.height - h) >> 1);
+    return {grid, png: image.toDataURL('image/png').split(',')[1]};
+}"""
+
+
+def capture_qr(page, output_dir: Path, sequence: int, seen: set[str]) -> tuple[Path, str]:
+    result = page.wait_for_function(
+        _QR_SNAPSHOT, arg={"selector": QR_WRAPPER, "expired": QR_EXPIRED, "seen": list(seen)},
+        polling=250, timeout=20_000,
     )
-    box = canvas.bounding_box(timeout=request_timeout(20, deadline) * 1000)
-    if box is None:
-        raise RuntimeError("Xueqiu login QR code bounds are unavailable")
-    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        snapshot = result.json_value()
+    finally:
+        result.dispose()
     path = output_dir / f"qrcode-{sequence}.png"
-    page.screenshot(
-        path=str(path),
-        timeout=request_timeout(20, deadline) * 1000,
-        clip={
-            "x": max(0, box["x"] - 16),
-            "y": max(0, box["y"] - 16),
-            "width": box["width"] + 32,
-            "height": box["height"] + 32,
-        },
-    )
-    os.chmod(path, 0o600)
-    return path
+    path.write_bytes(base64.b64decode(snapshot["png"], validate=True))
+    path.chmod(0o600)
+    return path, snapshot["grid"]
 
 
-def qr_state(page, *, deadline: float | None = None) -> str:
+def qr_state(page) -> str | None:
+    from playwright.sync_api import TimeoutError
+
+    wrapper = page.locator(QR_WRAPPER).filter(visible=True).last
     try:
-        return _qr_wrapper(page, deadline).inner_text(timeout=request_timeout(1, deadline) * 1000).strip()
-    except Exception:
-        return ""
+        return wrapper.inner_text(timeout=5_000).strip()
+    except TimeoutError:
+        # A successful scan may remove the modal before the next identity poll.
+        return None
 
 
-def refresh_qr(page, *, deadline: float | None = None) -> None:
-    previous_image = _qr_wrapper(page, deadline).locator("canvas").first.evaluate(
-        "canvas => canvas.toDataURL()", timeout=request_timeout(20, deadline) * 1000,
-    )
-    refresh = page.get_by_text("点击刷新二维码", exact=True).filter(visible=True).first
+def refresh_qr(page) -> None:
+    from playwright.sync_api import TimeoutError
+
+    refresh = page.get_by_text("点击刷新二维码", exact=True).filter(visible=True).last
     try:
-        refresh.click(timeout=request_timeout(2, deadline) * 1000)
-    except Exception:
-        page.reload(wait_until="domcontentloaded", timeout=request_timeout(30, deadline) * 1000)
-        page.get_by_text("二维码登录", exact=True).filter(visible=True).first.click(
-            timeout=request_timeout(30, deadline) * 1000,
-        )
-    page.wait_for_function(
-        """previous => {
-            const wrapper = document.querySelector('[class*="index_qrcode__wrapper"]');
-            if (!wrapper || /刷新二维码|失效/.test(wrapper.innerText)) return false;
-            const canvas = wrapper.querySelector('canvas');
-            return canvas && canvas.toDataURL() !== previous;
-        }""",
-        arg=previous_image,
-        timeout=request_timeout(20, deadline) * 1000,
-    )
+        refresh.click(timeout=2_000)
+    except TimeoutError:
+        page.reload(wait_until="domcontentloaded", timeout=30_000)
+        page.get_by_text("二维码登录", exact=True).filter(visible=True).last.click(timeout=30_000)
 
 
 def browser_proxy_options(proxy: str | None) -> dict[str, str] | None:

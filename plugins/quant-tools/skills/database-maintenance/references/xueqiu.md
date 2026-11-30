@@ -39,7 +39,6 @@ XUEQIU_STATUS_SLEEP=1.0
 XUEQIU_STATUS_RETRIES=1
 XUEQIU_STATUS_MAX_PAGES=20
 XUEQIU_STATUS_CANDIDATE_LIMIT=200
-XUEQIU_RELOGIN_TIMEOUT=600
 XUEQIU_RELOGIN_VERIFY_TIMEOUT=20
 ```
 
@@ -88,7 +87,9 @@ uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" 
 
 结果输出到终端；任一账号失败时，脚本以非零状态退出。
 
-二维码过期后，在 QQ 卡片点「刷新二维码」或「取消续登」，无需输入文字。刷新不延长本次续登的截止时间，取消或超时均保留原 Token。部署要求见[雪球 QQ 续登](xueqiu-qq.md)。
+需要扫码时，运行进程须能读取同一个 QQ Bot 的 `QQ_APP_ID` 和 `QQ_CLIENT_SECRET`，并使用该 Bot 下对应用户的私聊 OpenID。脚本直接调用 QQ 的私聊图片接口，不读取 Hermes profile，不启动消息监听，也不回退到群聊。未取得消息 ID 时停止本轮，不盲目重发。
+
+每个账号每轮最多发送 **5 张二维码（含首张）**。脚本依据雪球页面的失效状态自动换码，不按一分钟定时重发，也没有整轮十分钟截止时间。第 5 张仍可正常扫码；如果它也失效，本轮失败并保留旧 Token，不发第 6 张。QQ 只用于收图，不需要回复、点击按钮或安装回调 hook。
 
 ### 需要哪些文件
 
@@ -107,14 +108,14 @@ uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" 
 在项目根目录运行：
 
 ```sh
-uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --account 0650 --env-path .env --timeout 600
+uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --account 0650 --env-path .env
 ```
 
 然后：
 
 1. 在绑定的 QQ 私聊中查看二维码。
 2. 用雪球 App 扫码并确认；同一部手机上可以先保存图片，再从相册识别。
-3. 如已过期，点击卡片刷新并扫描新码，或直接取消本次续登。
+3. 如已过期，等待 QQ 收到新图并扫最新一张。不打算登录时，忽略即可。
 
 程序核对登录后的手机号，再在写入锁内复核账号记录。通过后只更新该账号行的 Token，并保留文件权限。
 
@@ -124,7 +125,7 @@ uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --account 065
 uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --check-accounts
 ```
 
-单账号续登仍可使用 `--account <ID>` 或已登记的完整手机号。`--timeout` 覆盖 `.env` 中的 `XUEQIU_RELOGIN_TIMEOUT`。
+单账号续登可使用 `--account <ID>` 或已登记的完整手机号。`XUEQIU_RELOGIN_VERIFY_TIMEOUT` 控制单次验号请求，不限制扫码等待的总时长。
 
 ## 故障处理
 
