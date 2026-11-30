@@ -167,11 +167,15 @@ def playwright_relogin(
                         expired = state is not None and qr_expired(state)
                         if expired or state is None or time.monotonic() >= next_poll:
                             stage = "verifying the scanned account"
-                            verified = session_token(context, account, timeout_ms=15_000)
+                            try:
+                                verified = session_token(context, account, timeout_ms=15_000)
+                            except IdentityUnavailable as exc:
+                                # A transient identity endpoint failure must not abort a
+                                # QR run before the user has finished scanning.
+                                log_progress("identity_request_retry", error_type=type(exc).__name__)
+                                verified = None
                             if verified is not None:
                                 break
-                            if state is None:
-                                raise ReloginFailed("QR login disappeared without a verified session")
                             next_poll = time.monotonic() + 5
                         if expired:
                             log_progress("qr_expired", sequence=sequence)
