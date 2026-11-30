@@ -1,8 +1,7 @@
 """Evaluate factor packages or explicit factor data through one configurable pipeline."""
-import os
-from argparse import SUPPRESS, ArgumentParser, Namespace
+from argparse import ArgumentParser, Namespace
 from pathlib import Path
-from core.shared import EvaluationSettings, MISSING_SIGNAL_POLICIES, _read_dotenv
+from core.shared import EvaluationSettings, MISSING_SIGNAL_POLICIES
 from core.evaluation import run
 
 
@@ -20,12 +19,7 @@ def add_arguments(parser: ArgumentParser) -> None:
     )
     source.add_argument("--factor-package", action="append", default=[])
     source.add_argument("--factor-data", metavar="DIRECTORY", help="Read scores from this Hive Parquet directory.")
-    parser.add_argument(
-        "--refresh",
-        action="store_true",
-        help="Refresh existing canonical evaluation artifacts for one factor.",
-    )
-    parser.add_argument("--daily-update", action="store_true", help=SUPPRESS)
+
     parser.add_argument("--data-root")
     parser.add_argument("--factor-zoo-root")
     parser.add_argument("--storage-factor-name")
@@ -82,11 +76,7 @@ def add_arguments(parser: ArgumentParser) -> None:
             "The default of 1 bounds memory per logical column."
         ),
     )
-    parser.add_argument(
-        "--rebuild",
-        action="store_true",
-        help="Rebuild canonical evaluation artifacts from the requested begin date.",
-    )
+
     parser.add_argument("--operation", action="append", choices=("evaluate", "check", "plot", "readme"),
         help="Select pipeline operations; default: evaluate. Repeat to combine operations.")
 
@@ -126,27 +116,6 @@ def main():
     args = parser.parse_args()
     root = Path(args.project_root).resolve()
     settings = EvaluationSettings.from_project_root(root)
-    if args.daily_update:
-        if not args.refresh or args.rebuild or (args.operation and "readme" in args.operation):
-            parser.error("--daily-update requires --refresh and cannot rebuild or write README")
-        dotenv = _read_dotenv(root / ".env")
-        args.daily_parameters = {}
-        for option, stored_key in (
-            ("begin", "begin"), ("direction", "direction"), ("train_end", "train_end"),
-            ("validation_end", "validation_end"), ("horizon_days", "horizon_days"),
-            ("execution_lag_days", "execution_lag_days"), ("price_col", "price_col"),
-            ("quantiles", "quantiles"), ("top_percentile", "top_percentile"),
-            ("rolling_mean_days", "rolling_mean_days"), ("missing_signal", "missing_signal"),
-            ("neutralization_industry_level", "industry_level"),
-        ):
-            env_key = f"FACTOR_EVALUATE_{option.upper()}"
-            explicit = getattr(args, option)
-            if explicit is not None:
-                args.daily_parameters[stored_key] = explicit
-            elif os.environ.get(env_key, dotenv.get(env_key, "")).strip():
-                args.daily_parameters[stored_key] = getattr(settings, option)
-        if args.reference_factor is not None:
-            args.daily_parameters["reference_factors"] = args.reference_factor
     _apply_settings(args, settings)
     try:
         return run(args, project_root=root)

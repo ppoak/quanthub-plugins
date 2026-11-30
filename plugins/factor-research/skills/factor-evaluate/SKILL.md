@@ -69,8 +69,8 @@ uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data a
 - 日期须满足 `begin <= train_end < validation_end < end`。训练定向和验证选参只使用各自区间内发出信号、且在截止日前已退出的收益。组合跨区间连续运行。
 - 独立评估的信号日受因子数据覆盖范围限制。显式指定 `--end` 时，退出日可以使用该日期前已入库的行情，包括因子最后一日之后的行情。
 - 直接评分的结果保存到 `<output-dir>/<column>/`，默认目录为 `$ARTIFACTS/factor_evaluation`。因子包默认保存到 `$ARTIFACTS/factor_zoo/<name>/<column>/`。完整评估一起提交三份 CSV 和配置。单项任务可补齐同一数据和参数下的结果，不能覆盖因子包默认目录里的完整结果。文件说明见[评估产物](references/evaluation-artifacts.md)。
-- `--refresh` 用于单个因子包，沿用已有设置刷新全部声明列。日更从各 CSV 的最后一个结果日续算。升级旧产物时，单独运行 `--refresh --rebuild`，按该包各列原有设置重建。旧配置采用默认的 `hold`。
-- 直接评分不能使用 `readme` 或 `--refresh`。是否采用或发布因子由用户判断。
+- Evaluate 只负责完整评估。指定 `--begin` 或 `--end` 时，对该区间按当前参数重新生成结果；未指定时使用当前可用数据全量评估。生产增量更新由 Factor Update 负责，不在 Evaluate 中提供续算或重建模式。
+- 直接评分不能使用 `readme`。是否采用或发布因子由用户判断。
 - `--factor-data` 的相对路径以 `--project-root` 为基准。评估只读取评分目录；单独检查或绘图时沿用相同输入和输出目录。
 
 ## 问题处理
@@ -79,6 +79,6 @@ uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data a
 
 - 代码、数据或验证记录不一致：核对包名与目录；按原因重新 Calculate 或 Validate 后再评估。
 - 日期不足或缺少输入：检查行情、行业、参考因子及评估区间，行情需覆盖收益退出日。
-- 结果缺失、文件损坏或计算口径变化：根据报错恢复结果，或用 `--rebuild` 重建。日更会报告原因。
+- 结果缺失、文件损坏或计算口径变化：根据报错恢复结果，或重新运行完整 Evaluate。生产目录的增量更新由 Factor Update 报告原因。
 - 内存或临时空间不足：降低 `--workers`、`--threads` 或批次大小，检查临时目录空间。
 - 绘图或 README 更新失败：先用 `--operation check` 检查结果，再核对绘图依赖、总览图、README 模板标记和文件写入权限。

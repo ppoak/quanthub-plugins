@@ -81,7 +81,7 @@ def _infer_test_window(
         for frame in frames
         if not frame.empty
     ]
-    end = min(date_ends) if date_ends else None
+    end = max(date_ends) if date_ends else None
 
     dates = pd.concat((frame["date"] for frame in frames), ignore_index=True)
     if evaluation_begin is not None:
@@ -485,16 +485,20 @@ def build_figure(
         filtered_ic.empty
         or filtered_returns.empty
         or aligned_returns.empty
-        or filtered_correlation.empty
     ):
         raise ValueError("the selected window has incomplete evaluation data")
 
+    has_correlation = not filtered_correlation.empty
+    row_count = 6 if has_correlation else 5
+    height_ratios = [1.3, 1.45, 1.6, 1.35, 1.4]
+    if has_correlation:
+        height_ratios.append(1.35)
     figure = plt.figure(figsize=(24, 32), facecolor="white")
     grid = GridSpec(
-        6,
+        row_count,
         1,
         figure=figure,
-        height_ratios=[1.3, 1.45, 1.6, 1.35, 1.4, 1.35],
+        height_ratios=height_ratios,
         hspace=0.48,
         top=0.96,
         bottom=0.035,
@@ -521,8 +525,9 @@ def build_figure(
     top_axes = [figure.add_subplot(top_grid[0, index]) for index in range(3)]
     _plot_top_nav(top_axes, aligned_returns)
 
-    correlation_axis = figure.add_subplot(grid[5, 0])
-    _plot_correlation(correlation_axis, filtered_correlation)
+    if has_correlation:
+        correlation_axis = figure.add_subplot(grid[5, 0])
+        _plot_correlation(correlation_axis, filtered_correlation)
 
     figure.suptitle(
         f"Evaluation overview: {column}\n{begin.date().isoformat()} to {end.date().isoformat()}",
@@ -565,11 +570,18 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
     end = _parse_date(test_end, label="test-end") or inferred_end
     if begin > end:
         raise ValueError("test-begin must not be later than test-end")
+    def last_date(frame: pd.DataFrame) -> pd.Timestamp | None:
+        if frame.empty or frame["date"].dropna().empty:
+            return None
+        return pd.Timestamp(frame["date"].max()).normalize()
+
     metric_ends = {
-        "ic": pd.Timestamp(ic["date"].max()).normalize(),
-        "returns": pd.Timestamp(returns["date"].max()).normalize(),
-        "correlation": pd.Timestamp(correlation["date"].max()).normalize(),
+        "ic": last_date(ic),
+        "returns": last_date(returns),
+        "correlation": last_date(correlation),
     }
+    if metric_ends["ic"] is None or metric_ends["returns"] is None:
+        raise ValueError("ic.csv and returns.csv must contain at least one valid date")
     horizon_days = int(
         config["parameters"]["horizon_days"]
     )
@@ -582,7 +594,11 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
         end=end,
         ic_end=min(end, metric_ends["ic"]),
         returns_end=min(end, metric_ends["returns"]),
-        correlation_end=min(end, metric_ends["correlation"]),
+        correlation_end=(
+            min(end, metric_ends["correlation"])
+            if metric_ends["correlation"] is not None
+            else None
+        ),
         turnover_window=int(turnover_window),
         return_column=return_column,
         horizon_days=horizon_days,

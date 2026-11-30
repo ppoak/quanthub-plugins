@@ -13,7 +13,7 @@ from .shared import print_progress
 from .engine import (
     EvaluationConfig,
 )
-from .package import refresh_evaluations, run_package_evaluation as run_evaluation
+from .package import run_package_evaluation as run_evaluation
 from factor_protocol import resolve_factor_zoo_root
 from factor_protocol.artifacts import resolve_output_root
 from factor_protocol.readme import update_acceptance
@@ -86,7 +86,9 @@ def _config_from_args(
         column_batch_size=args.column_batch_size,
         date_batch_days=args.date_batch_days,
         intra_column_workers=args.intra_column_workers,
-        rebuild=args.rebuild,
+        # Evaluate is the complete, independent evaluation entry point.  It
+        # must not resume or inherit an existing production result bundle.
+        rebuild=True,
         project_root=project_root,
         settings=args.settings,
     )
@@ -476,35 +478,19 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
         "artifacts/factor_evaluation" if args.factor_data else "artifacts/factor_zoo"
     )
     operations = set(args.operation or ("evaluate",))
-    if args.factor_data and (args.all_alpha or args.refresh or "readme" in operations):
-        raise ValueError("data input cannot use package refresh, registry selection or README updates")
+    if args.factor_data and (args.all_alpha or "readme" in operations):
+        raise ValueError("data input cannot use registry selection or README updates")
     if args.factor_data and not args.factor_column:
         raise ValueError("--factor-data requires explicit --factor-column")
     if args.workers <= 0:
         raise ValueError("workers must be positive")
-    if args.refresh and (args.task or args.all_alpha or len(args.factor_name) != 1 or args.factor_column):
-        raise ValueError("--refresh requires exactly one complete factor package")
     names = _factor_names(args, project_root=root)
     if "readme" in operations:
         zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=args.factor_zoo_root)
         for name in names:
             update_acceptance(zoo / name / "README.md", 7, False)
     if "evaluate" in operations:
-        if args.refresh:
-            refresh_evaluations(factor_name=names[0], project_root=root,
-                storage_factor_name=args.storage_factor_name, data_root=args.data_root,
-                output_root=args.output_dir, factor_zoo_root=args.factor_zoo_root,
-                threads=args.threads, memory_limit=args.memory_limit,
-                temp_directory=args.temp_directory, end=args.end, settings=args.settings,
-                daily_parameters=getattr(args, "daily_parameters", None),
-                rebuild_parameters=(
-                    {"missing_signal": args.missing_signal}
-                    if args.rebuild and args.missing_signal is not None
-                    else None
-                ),
-                rebuild=args.rebuild)
-            result = 0
-        elif args.workers == 1:
+        if args.workers == 1:
             result = _run_sequential(args, factor_names=names, project_root=root)
         else:
             result = _run_parallel(args, project_root=root,
@@ -517,8 +503,7 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
         directory = output / name if name is not None else output
         if operations & {"check", "plot", "readme"}:
             # Selecting package input always selects its prerequisite contract.
-            daily_update = getattr(args, "daily_update", False)
-            checker = check_metrics if daily_update or args.factor_data else check_evaluation_config
+            checker = check_metrics if args.factor_data else check_evaluation_config
             for column in columns:
                 options = {"factor_data": args.factor_data} if args.factor_data else {}
                 checker(directory / column, factor_name=name,

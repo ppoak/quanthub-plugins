@@ -5,7 +5,7 @@ description: 补齐已有因子的最新数据，刷新验证、评估和总览�
 
 # Factor Update
 
-运行前检查[项目环境](../factor-protocol/SKILL.md#安装)和[评估依赖](../factor-evaluate/SKILL.md)。首次计算、补算历史或重建数据，使用 Factor Calculate。
+运行前检查[项目环境](../factor-protocol/SKILL.md#安装)和[评估依赖](../factor-evaluate/SKILL.md)。首次计算、补算历史或重建数据，使用 Factor Calculate。生产增量更新直接调用 Evaluate 的底层增量引擎，不通过 Evaluate 的 refresh、daily-update 或 rebuild CLI 模式。
 
 ## 使用
 

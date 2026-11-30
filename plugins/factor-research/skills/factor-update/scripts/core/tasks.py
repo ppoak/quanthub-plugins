@@ -167,16 +167,18 @@ def refresh_evaluation(cfg: UpdateConfig, *, end: str) -> None:
     temp = (_project_path(cfg.temp_directory, project_root=root) / "evaluation"
             if cfg.temp_directory is not None
             else root / ".tmp" / "factor_update" / (cfg.storage_factor_name or cfg.factor_name) / "evaluation")
-    arguments = ["--refresh", "--daily-update", "--factor-package", cfg.factor_name, "--project-root", root.as_posix(),
+    arguments = ["--factor-package", cfg.factor_name, "--project-root", root.as_posix(),
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
                  "--output-dir", cfg.factor_output_root, "--threads", str(cfg.threads),
                  "--memory-limit", cfg.memory_limit, "--temp-directory", temp.as_posix(), "--end", end]
     if cfg.storage_factor_name:
         arguments.extend(("--storage-factor-name", cfg.storage_factor_name))
-    for operation in ("evaluate", "check", "plot"):
-        arguments.extend(("--operation", operation))
     try:
-        run_skill_script(root, "factor-evaluate", "run_evaluate.py", arguments, capture_output=True)
+        run_skill_script(root, "factor-update", "refresh_evaluation.py", arguments, capture_output=True)
+        check_arguments = ["--factor-package", cfg.factor_name, "--project-root", root.as_posix(),
+                           "--factor-zoo-root", str(cfg.factor_zoo_root), "--output-dir", cfg.factor_output_root,
+                           "--operation", "check", "--operation", "plot"]
+        run_skill_script(root, "factor-evaluate", "run_evaluate.py", check_arguments, capture_output=True)
     except subprocess.CalledProcessError as exc:
         detail = (exc.output or "").strip().splitlines()
         raise ValueError(detail[-1] if detail else str(exc)) from exc
