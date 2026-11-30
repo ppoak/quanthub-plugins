@@ -15,7 +15,7 @@ from urllib.parse import SplitResult, urlsplit
 ACCOUNT_PREFIX = "XUEQIU_ACCOUNT_"
 
 LEGACY_KEYS = {
-    "XUEQIU_TOKENS", "XUEQIU_TOKEN", "XUEQIU_LOGIN_PHONES", "XUEQIU_LOGIN_EMAILS",
+    "XUEQIU_TOKENS", "XUEQIU_TOKEN", "XUEQIU_LOGIN_EMAILS",
     "XUEQIU_CLASH_NODE_INDICES",
 }
 
@@ -23,8 +23,7 @@ LEGACY_KEYS = {
 @dataclass(frozen=True)
 class XueqiuAccount:
     id: str
-    phone: str
-    qq_openid: str = field(repr=False)
+    openid: str = field(repr=False)
     proxy_url: str | None = field(repr=False)
     token: str = field(repr=False)
 
@@ -67,7 +66,6 @@ def _parse_accounts(lines: list[str]) -> dict[str, XueqiuAccount]:
     accounts: dict[str, XueqiuAccount] = {}
 
     bound_openids: set[str] = set()
-    phones: set[str] = set()
     tokens: set[str] = set()
     for key, value in entries.items():
         if not key.startswith(ACCOUNT_PREFIX):
@@ -75,25 +73,22 @@ def _parse_accounts(lines: list[str]) -> dict[str, XueqiuAccount]:
         account_id = key[len(ACCOUNT_PREFIX):]
         if not re.fullmatch(r"[A-Z0-9_]+", account_id):
             raise ValueError("Xueqiu account IDs must contain uppercase letters, digits or underscores")
-        parts = [part.strip() for part in value.split(",", 3)]
-        if len(parts) != 4:
-            raise ValueError(f"{key} must contain phone, OpenID, proxy URL and token")
-        phone, qq_openid, proxy_url, token = parts
-        if "@" in qq_openid:
-            raise ValueError(f"{key}: replace the legacy email address with a private QQ OpenID")
-        if not re.fullmatch(r"[0-9]{4,}", phone) or not re.fullmatch(r"[A-Za-z0-9_-]+", qq_openid):
-            raise ValueError(f"{key} requires a phone number and a private QQ OpenID in field two")
+        parts = [part.strip() for part in value.split(",", 2)]
+        if len(parts) != 3:
+            raise ValueError(f"{key} must contain OpenID, proxy URL and token")
+        openid, proxy_url, token = parts
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", openid):
+            raise ValueError(f"{key} requires a private QQ OpenID in field one")
         if proxy_url:
             parse_proxy_url(proxy_url, key)
-        if phone in phones or (token and token in tokens):
-            raise ValueError(f"{key} duplicates another account phone or token")
-        phones.add(phone)
+        if token and token in tokens:
+            raise ValueError(f"{key} duplicates another account token")
         tokens.add(token)
-        if qq_openid in bound_openids:
+        if openid in bound_openids:
             raise ValueError(f"{key} duplicates another account's QQ OpenID")
-        bound_openids.add(qq_openid)
+        bound_openids.add(openid)
         accounts[account_id] = XueqiuAccount(
-            account_id, phone, qq_openid, proxy_url or None, token,
+            account_id, openid, proxy_url or None, token,
         )
     if not accounts and any(entries.get(key) or os.environ.get(key) for key in LEGACY_KEYS):
         raise ValueError("Migrate the legacy Xueqiu lists to XUEQIU_ACCOUNT_<ID> records")
@@ -178,7 +173,7 @@ def replace_account_token(path: str | Path, account: XueqiuAccount, token: str) 
                 continue
             value = line.rstrip("\r\n")
             newline = line[len(value):]
-            phone, openid, proxy, old_token = value.split(",", 3)
+            openid, proxy, old_token = value.split(",", 2)
             _, _, raw_value = line.partition("=")
             quote = raw_value.lstrip()[:1]
             suffix = old_token[len(old_token.rstrip()):]
@@ -189,7 +184,7 @@ def replace_account_token(path: str | Path, account: XueqiuAccount, token: str) 
             padding = previous[:len(previous) - len(previous.lstrip())]
             content = previous[len(padding):]
             suffix = content[len(content.rstrip()):] + suffix
-            lines[index] = f"{phone},{openid},{proxy},{padding}{token}{suffix}{newline}"
+            lines[index] = f"{openid},{proxy},{padding}{token}{suffix}{newline}"
             break
 
         fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

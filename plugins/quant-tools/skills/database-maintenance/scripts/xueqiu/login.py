@@ -18,7 +18,6 @@ from .client import DEFAULT_USER_AGENT, build_xueqiu_opener
 
 
 XUEQIU_ORIGIN = "https://www.xueqiu.com"
-ACCOUNT_BIND_URL = f"{XUEQIU_ORIGIN}/account/bind/show.json"
 USER_SHOW_URL = f"{XUEQIU_ORIGIN}/user/show.json"
 
 
@@ -27,7 +26,7 @@ class AuthenticationFailed(RuntimeError):
 
 
 class AccountIdentityMismatch(AuthenticationFailed):
-    """The authenticated account does not match the requested phone."""
+    """The authenticated account does not match the requested account."""
 
 
 class IdentityUnavailable(RuntimeError):
@@ -79,16 +78,7 @@ def _request_json(
         raise IdentityUnavailable(f"Identity request failed ({type(exc).__name__})") from exc
 
 
-def _account_username(request_json: Callable[[str], dict], phone: str, phones: set[str]) -> str:
-    telephone = str(request_json(ACCOUNT_BIND_URL).get("telephone") or "").strip()
-    pattern = re.escape(telephone).replace(r"\*", r"\d")
-    if not telephone or sum(char.isdigit() for char in telephone) < 4:
-        raise IdentityUnavailable("Identity endpoint returned no usable phone")
-    if not re.fullmatch(pattern, phone):
-        raise AccountIdentityMismatch("Xueqiu account phone does not match the login target")
-    candidates = phones | {phone}
-    if sum(bool(re.fullmatch(pattern, candidate)) for candidate in candidates) > 1:
-        raise IdentityUnavailable("Masked phone matches multiple configured accounts")
+def _account_username(request_json: Callable[[str], dict]) -> str:
     profile = request_json(USER_SHOW_URL)
     username = str(profile.get("screen_name") or profile.get("name") or "").strip()
     if not username:
@@ -104,7 +94,7 @@ def request_timeout(timeout: float, deadline: float | None) -> float:
 
 
 def verify_token_account(
-    account: XueqiuAccount, *, proxy: str | None, timeout: float, phones: set[str],
+    account: XueqiuAccount, *, proxy: str | None, timeout: float,
     deadline: float | None = None, candidate_token: str | None = None,
 ) -> str:
     token = account.token if candidate_token is None else candidate_token
@@ -113,7 +103,7 @@ def verify_token_account(
     def request_json(url: str) -> dict:
         return _request_json(url, token, proxy=proxy, timeout=request_timeout(timeout, deadline))
 
-    return _account_username(request_json, account.phone, phones)
+    return _account_username(request_json)
 
 
 def _session_cookie(context) -> str:
@@ -124,7 +114,7 @@ def _session_cookie(context) -> str:
 
 
 def session_token(
-    context, account: XueqiuAccount, *, timeout_ms: int, phones: set[str],
+    context, account: XueqiuAccount, *, timeout_ms: int,
     deadline: float | None = None, reject_session: bool = False,
 ) -> tuple[str, str] | None:
     from playwright.sync_api import Error
@@ -144,13 +134,13 @@ def session_token(
     if not _session_cookie(context):
         return None
     try:
-        _account_username(request_json, account.phone, phones)
+        _account_username(request_json)
         token = _session_cookie(context)
         if not token:
             return None
         username = verify_token_account(
             account, candidate_token=token, proxy=os.environ.get("XUEQIU_PROXY"),
-            timeout=timeout_ms / 1000, deadline=deadline, phones=phones,
+            timeout=timeout_ms / 1000, deadline=deadline,
         )
     except AccountIdentityMismatch:
         raise

@@ -18,17 +18,17 @@
 在项目根目录 `.env` 中配置：
 
 ```dotenv
-# phone,private_qq_openid,http_proxy_url,token
-XUEQIU_ACCOUNT_0650='13800000650,PRIVATE_OPENID_A,http://127.0.0.1:18081,token_a'
-XUEQIU_ACCOUNT_B='13800000002,PRIVATE_OPENID_B,,'
+# private_qq_openid,http_proxy_url,token
+XUEQIU_ACCOUNT_0650='PRIVATE_OPENID_A,http://127.0.0.1:18081,token_a'
+XUEQIU_ACCOUNT_B='PRIVATE_OPENID_B,,'
 XUEQIU_PROXY=http://127.0.0.1:7890
 ```
 
-ID 使用大写字母、数字或下划线。手机号与私聊 OpenID 必填；不同账号不可共用同一 OpenID。账号代理优先，留空时使用 `--proxy` 或全局 `XUEQIU_PROXY`，均未设置时直连。Token 可留空，扫码取得 Token 后才参与采集。只按前三个英文逗号拆分账号记录，Token 中其余逗号原样保留。
+ID 使用大写字母、数字或下划线。私聊 OpenID 必填；不同账号不可共用同一 OpenID。账号代理优先，留空时使用 `--proxy` 或全局 `XUEQIU_PROXY`，均未设置时直连。Token 可留空，扫码取得 Token 后才参与采集。只按前两个英文逗号拆分账号记录，Token 中其余逗号原样保留。
 
 ### 从旧配置迁移
 
-将账号记录的第二字段替换为该用户在目标 QQ Bot 下的私聊 OpenID，保留原手机号、代理与 Token。若曾使用独立 OpenID 配置，核对账号 ID 后移入对应行。不要把同一 OpenID 复制给多条记录。项目中仅供旧续登通道使用的配置可以删除；其他服务共用的配置不要动。
+将账号记录改为 `OpenID,代理 URL,Token` 三个字段。不要把同一 OpenID 复制给多条记录。项目中仅供旧续登通道使用的配置可以删除；其他服务共用的配置不要动。
 
 可在 `.env` 设置采集和验号参数，例如：
 
@@ -83,7 +83,7 @@ uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" 
 
 ### 它做什么
 
-`--check-accounts` 逐账号核对手机号并获取雪球用户名。Token 缺失、被雪球拒绝或手机号不匹配时，可以通过 Chrome 二维码重登录。接口暂时不可用或掩码手机号匹配多个账号时，脚本记录失败原因并继续处理其他账号。重登录成功后，新 Token 按账号键写回项目配置，供下次运行读取。
+`--check-accounts` 逐账号核对 Token 并获取雪球用户名。Token 缺失或被雪球拒绝时，可以通过 Chrome 二维码重登录。重登录成功后，新 Token 按账号键写回项目配置，供下次运行读取。
 
 结果输出到终端；任一账号失败时，脚本以非零状态退出。
 
@@ -96,10 +96,10 @@ uv run --locked python "<path-to-skill>/scripts/fetch_xueqiu_cube_rebalance.py" 
 | 文件 | 做什么 |
 | --- | --- |
 | `scripts/xueqiu_relogin.py` | 一次性检查全部账号或续登单个账号，按需发送二维码并保存 Token。 |
-| `.env` | 保存手机号、私聊 OpenID、代理和 Token。不要提交到 Git。 |
+| `.env` | 保存私聊 OpenID、代理和 Token。不要提交到 Git。 |
 | `.tmp/database-maintenance/xueqiu-auth/browser` | 保存每个账号的 Chrome 登录状态。不要提交到 Git。 |
 
-每个手机号都有独立的 Chrome 登录状态目录。如果已有会话有效且手机号正确，不需要再次扫码。
+每个账号都有独立的 Chrome 登录状态目录。如果已有会话有效，不需要再次扫码。
 
 
 
@@ -117,7 +117,7 @@ uv run --locked python "<path-to-skill>/scripts/xueqiu_relogin.py" --account 065
 2. 用雪球 App 扫码并确认；同一部手机上可以先保存图片，再从相册识别。
 3. 如已过期，等待 QQ 收到新图并扫最新一张。不打算登录时，忽略即可。
 
-程序核对登录后的手机号，再在写入锁内复核账号记录。通过后只更新该账号行的 Token，并保留文件权限。
+程序确认登录后的雪球会话有效，再在写入锁内复核账号记录。通过后只更新该账号行的 Token，并保留文件权限。
 
 ### 一次性检查全部账号
 

@@ -45,7 +45,7 @@ class ReloginFailed(RuntimeError):
 
 
 def _report_account_failure(account: XueqiuAccount, reason: str) -> None:
-    label = f"{account.id} ({account.phone[-4:]})"
+    label = account.id
     print(f"xueqiu_account_result account={label} FAILED: {reason}", flush=True)
 
 
@@ -59,15 +59,15 @@ def check_accounts(
         return True
     proxy = os.environ.get("XUEQIU_PROXY")
     validation_timeout = int(os.environ.get("XUEQIU_RELOGIN_VERIFY_TIMEOUT", "20"))
-    phones = {account.phone for account in accounts.values()}
+
     success = True
     for account in accounts.values():
-        print(f"xueqiu_account_check account={account.id} phone_suffix={account.phone[-4:]}")
+        print(f"xueqiu_account_check account={account.id}")
         try:
             if not account.token:
                 raise AuthenticationFailed("Missing token")
             username = verify_token_account(
-                account, proxy=proxy, timeout=validation_timeout, phones=phones,
+                account, proxy=proxy, timeout=validation_timeout,
             )
         except AuthenticationFailed as exc:
             reason = str(exc)
@@ -104,21 +104,20 @@ def playwright_relogin(
     env_path: str | Path = ".env",
     profile_dir: str | Path | None = None,
 ) -> str:
-    qq_openid = (account.qq_openid or "").strip()
+    qq_openid = (account.openid or "").strip()
     if not qq_openid:
         raise ReloginFailed("QQ relogin requires a bound private OpenID")
     from playwright.sync_api import sync_playwright
 
-    phone = account.phone
+
     accounts = load_accounts(env_path)
     if accounts.get(account.id) != account:
         raise ReloginFailed(f"{account.key} changed before browser login")
-    phones = {item.phone for item in accounts.values()}
-    log_progress("started", phone_suffix=phone[-4:], account=account.id, login_mode="qq")
+    log_progress("started", account=account.id, login_mode="qq")
     proxy = account.proxy_url or os.environ.get("XUEQIU_PROXY")
     browser_proxy = browser_proxy_options(proxy)
     profile_root = Path(profile_dir) if profile_dir is not None else Path(env_path).resolve().parent / DEFAULT_PROFILE_DIR
-    account_key = hashlib.sha256(phone.encode("utf-8")).hexdigest()
+    account_key = hashlib.sha256(account.id.encode("utf-8")).hexdigest()
     account_profile = profile_root / f"account-{account_key}"
     account_profile.mkdir(parents=True, exist_ok=True)
 
@@ -137,7 +136,7 @@ def playwright_relogin(
         try:
             try:
                 verified = session_token(
-                    context, account, timeout_ms=30_000, phones=phones, reject_session=True,
+                    context, account, timeout_ms=30_000, reject_session=True,
                 )
             except AuthenticationFailed:
                 stage = "discarding the existing session"
@@ -168,7 +167,7 @@ def playwright_relogin(
                         expired = state is not None and qr_expired(state)
                         if expired or state is None or time.monotonic() >= next_poll:
                             stage = "verifying the scanned account"
-                            verified = session_token(context, account, timeout_ms=15_000, phones=phones)
+                            verified = session_token(context, account, timeout_ms=15_000)
                             if verified is not None:
                                 break
                             if state is None:
@@ -206,11 +205,10 @@ def playwright_relogin(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a QQ-assisted Xueqiu re-login.")
     target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("phone", nargs="?", help="Registered Xueqiu login phone")
     target.add_argument("--account", help="Registered XUEQIU_ACCOUNT_<ID> suffix")
     target.add_argument(
         "--check-accounts", action="store_true",
-        help="Verify each account. Request QR login for missing or rejected tokens or a phone mismatch.",
+        help="Verify each account. Request QR login for missing or rejected tokens.",
     )
     parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--env-path", default=".env", help="Dotenv path relative to the project directory, or an absolute path.")
@@ -229,10 +227,7 @@ def main(argv: list[str] | None = None) -> int:
                 env_path=path, profile_dir=args.profile_dir,
             ) else 1
         accounts = load_accounts(path)
-        account = (
-            accounts.get(args.account) if args.account is not None else
-            next((item for item in accounts.values() if item.phone == args.phone), None)
-        )
+        account = accounts.get(args.account)
         if account is None:
             raise ValueError("Xueqiu account is not registered in the project dotenv file")
         username = playwright_relogin(
