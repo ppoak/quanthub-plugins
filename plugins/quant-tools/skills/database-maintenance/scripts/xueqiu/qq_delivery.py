@@ -40,6 +40,28 @@ def _post(host: str, endpoint: str, body: dict, field: str, token: str = "") -> 
     raise RuntimeError(f"QQ did not confirm {field}")
 
 
+def _access_token() -> str:
+    app_id = os.environ.get("QQ_APP_ID")
+    secret = os.environ.get("QQ_CLIENT_SECRET")
+    if not app_id or not secret:
+        raise RuntimeError("QQ_APP_ID and QQ_CLIENT_SECRET must be provided by the environment")
+    return _post("bots.qq.com", "/app/getAppAccessToken", {
+        "appId": app_id, "clientSecret": secret,
+    }, "access_token")
+
+
+def send_text(openid: str, text: str) -> None:
+    """Send one confirmed private text message to the bound QQ user."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", openid):
+        raise ValueError("Invalid private QQ OpenID")
+    if not text.strip():
+        raise ValueError("QQ message must not be empty")
+    token = _access_token()
+    _post(_API, f"/v2/users/{openid}/messages", {
+        "msg_type": 0, "content": text,
+    }, "id", token)
+
+
 def send_qr(openid: str, path: Path) -> None:
     """Return only after QQ supplies a message ID; never retry an ambiguous send."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", openid):
@@ -47,13 +69,7 @@ def send_qr(openid: str, path: Path) -> None:
     png = path.read_bytes()
     if not png.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("Expected a local PNG image")
-    app_id = os.environ.get("QQ_APP_ID")
-    secret = os.environ.get("QQ_CLIENT_SECRET")
-    if not app_id or not secret:
-        raise RuntimeError("QQ_APP_ID and QQ_CLIENT_SECRET must be provided by the environment")
-    token = _post("bots.qq.com", "/app/getAppAccessToken", {
-        "appId": app_id, "clientSecret": secret,
-    }, "access_token")
+    token = _access_token()
     recipient = f"/v2/users/{openid}"
     file_info = _post(_API, f"{recipient}/files", {
         "file_type": 1, "file_data": base64.b64encode(png).decode("ascii"), "srv_send_msg": False,

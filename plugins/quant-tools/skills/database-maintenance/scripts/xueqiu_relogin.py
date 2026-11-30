@@ -19,7 +19,7 @@ from common.project import load_env_file
 from common import report
 
 from xueqiu.accounts import XueqiuAccount, load_accounts, replace_account_token
-from xueqiu.qq_delivery import send_qr
+from xueqiu.qq_delivery import send_qr, send_text
 from xueqiu.login import (
     AccountIdentityMismatch,
     AuthenticationFailed,
@@ -98,6 +98,13 @@ def log_progress(stage: str, **details: object) -> None:
     print(f"{timestamp} stage={stage} {fields}".rstrip(), flush=True)
 
 
+def _notify_qq(openid: str, text: str) -> None:
+    try:
+        send_text(openid, text)
+    except Exception as exc:
+        log_progress("qq_status_failed", error_type=type(exc).__name__)
+
+
 def playwright_relogin(
     account: XueqiuAccount,
     *,
@@ -157,6 +164,10 @@ def playwright_relogin(
                     with TemporaryDirectory(dir=account_profile.parent) as qr_dir:
                         qr_path, image = capture_qr(page, Path(qr_dir), sequence, seen)
                         stage = "sending the QR login QQ message"
+                        _notify_qq(
+                            qq_openid,
+                            f"雪球登录状态已失效，请重新扫码验证。即将发送第 {sequence}/5 张二维码。",
+                        )
                         send_qr(qq_openid, qr_path)
                     seen.add(image)
                     log_progress("qr_qq_sent", sequence=sequence)
@@ -179,6 +190,11 @@ def playwright_relogin(
                             next_poll = time.monotonic() + 5
                         if expired:
                             log_progress("qr_expired", sequence=sequence)
+                            if sequence == 5:
+                                _notify_qq(
+                                    qq_openid,
+                                    "二维码未扫码，已连续 5 次过期，默认跳过本次重登录任务。",
+                                )
                             break
                         page.wait_for_timeout(500)
                     if verified is not None:
@@ -189,6 +205,7 @@ def playwright_relogin(
             token, username = verified
             stage = "saving the verified token"
             replace_account_token(env_path, account, token)
+            _notify_qq(qq_openid, "雪球登录已成功，Token 已更新。")
             log_progress("completed", result="SUCCESS", session=session, token_saved=True)
             print("xueqiu_relogin_success=1", flush=True)
             return username
