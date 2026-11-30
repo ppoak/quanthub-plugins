@@ -209,6 +209,39 @@ def _validation_artifact_state(
     return state, details
 
 
+def _evaluation_artifact_state(
+    *, project_root: Path, output_root: str | Path, factor_name: str,
+    factor_columns: Sequence[str],
+) -> tuple[str, tuple[str, ...]] | None:
+    """Check the complete evaluation bundle before reporting up_to_date."""
+    root = resolve_output_root(output_root, project_root=project_root) / factor_name
+    required = ("ic.csv", "returns.csv", "correlation.csv", "config.json")
+    problems: list[str] = []
+    for column in factor_columns:
+        directory = root / column
+        missing = [name for name in required
+                   if not (directory / name).is_file() or (directory / name).stat().st_size == 0]
+        if missing:
+            problems.append(f"{column}:missing_or_empty={','.join(missing)}")
+            continue
+        try:
+            config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            problems.append(f"{column}:invalid_config")
+            continue
+        if not isinstance(config, dict) or config.get("status") not in {None, "complete"}:
+            problems.append(f"{column}:invalid_evaluation_status")
+        files = config.get("files")
+        if isinstance(files, dict):
+            expected = {str(value) for value in files.values()}
+            actual = {name for name in required if name != "config.json"}
+            if not actual.issubset(expected):
+                problems.append(f"{column}:evaluation_file_identity_mismatch")
+    if not problems:
+        return None
+    return "evaluation_stale", tuple(problems)
+
+
 def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
     root = Path(cfg.project_root)
     package = resolve_factor_package(cfg.factor_name, project_root=root,
@@ -268,14 +301,18 @@ def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
 
 def _plan_refresh(cfg: UpdateConfig, *, end: str, before_end: str,
                   columns: tuple[str, ...]) -> UpdatePlan | UpdateResult:
-    state = _validation_artifact_state(project_root=Path(cfg.project_root), output_root=cfg.factor_output_root,
+    project_root = Path(cfg.project_root or Path.cwd())
+    validation_state = _validation_artifact_state(project_root=project_root, output_root=cfg.factor_output_root,
                                       factor_name=cfg.factor_name, factor_columns=columns,
                                       source_end=before_end, storage_factor_name=cfg.storage_factor_name)
+    evaluation_state = _evaluation_artifact_state(project_root=project_root, output_root=cfg.factor_output_root,
+                                                  factor_name=cfg.factor_name, factor_columns=columns)
+    state = validation_state or evaluation_state
     status = state[0] if state else "up_to_date"
     details = state[1] if state else ()
-    if state is None and _refresh_failure_marker(Path(cfg.project_root), cfg.factor_name).exists():
+    if state is None and _refresh_failure_marker(project_root, cfg.factor_name).exists():
         status = "evaluation_stale"
-    blocked = state is not None and not cfg.refresh_validation
+    blocked = validation_state is not None and not cfg.refresh_validation
     if cfg.dry_run or blocked or not (state or cfg.refresh_evaluation):
         return UpdateResult(cfg.factor_name, status, begin=before_end, end=end, before_end=before_end,
                             after_end=before_end, message="; ".join(details))
