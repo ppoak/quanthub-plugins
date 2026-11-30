@@ -465,16 +465,22 @@ def build_figure(
     turnover_window: int,
     return_column: str,
     horizon_days: int = 5,
+    ic_end: pd.Timestamp | None = None,
+    returns_end: pd.Timestamp | None = None,
+    correlation_end: pd.Timestamp | None = None,
 ) -> Figure:
     if turnover_window <= 0:
         raise ValueError("turnover_window must be positive")
     if return_column not in {"gross_return", "net_return_5bps"}:
         raise ValueError("return_column must be gross_return or net_return_5bps")
 
-    filtered_ic = _filter_window(ic, begin, end)
-    filtered_returns = _filter_window(returns, begin, end)
-    filtered_correlation = _filter_window(correlation, begin, end)
-    aligned_returns = _align_portfolio_sequences(returns, begin, end, horizon_days)
+    ic_end = ic_end or end
+    returns_end = returns_end or end
+    correlation_end = correlation_end or end
+    filtered_ic = _filter_window(ic, begin, ic_end)
+    filtered_returns = _filter_window(returns, begin, returns_end)
+    filtered_correlation = _filter_window(correlation, begin, correlation_end)
+    aligned_returns = _align_portfolio_sequences(returns, begin, returns_end, horizon_days)
     if (
         filtered_ic.empty
         or filtered_returns.empty
@@ -559,6 +565,11 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
     end = _parse_date(test_end, label="test-end") or inferred_end
     if begin > end:
         raise ValueError("test-begin must not be later than test-end")
+    metric_ends = {
+        "ic": pd.Timestamp(ic["date"].max()).normalize(),
+        "returns": pd.Timestamp(returns["date"].max()).normalize(),
+        "correlation": pd.Timestamp(correlation["date"].max()).normalize(),
+    }
     horizon_days = int(
         config["parameters"]["horizon_days"]
     )
@@ -569,6 +580,9 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
         correlation=correlation,
         begin=begin,
         end=end,
+        ic_end=min(end, metric_ends["ic"]),
+        returns_end=min(end, metric_ends["returns"]),
+        correlation_end=min(end, metric_ends["correlation"]),
         turnover_window=int(turnover_window),
         return_column=return_column,
         horizon_days=horizon_days,

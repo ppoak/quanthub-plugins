@@ -189,7 +189,7 @@ class _PortfolioMixin:
         else:
             source = self.storage.partition_scan_sql("quotes_day", begin=begin_date, end=end_date)
             price = self.storage.identifier(self.cfg.price_col)
-            prices = f"(SELECT CAST(date AS DATE) AS date, code, {price} AS price FROM {source})"
+            prices = f"(SELECT CAST(date AS DATE) AS date, code, CAST({price} AS DOUBLE) AS price FROM {source})"
         self.storage.execute(
             f"""
             CREATE TEMP TABLE _portfolio_gap_marks AS

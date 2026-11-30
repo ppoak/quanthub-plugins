@@ -497,6 +497,11 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
                 threads=args.threads, memory_limit=args.memory_limit,
                 temp_directory=args.temp_directory, end=args.end, settings=args.settings,
                 daily_parameters=getattr(args, "daily_parameters", None),
+                rebuild_parameters=(
+                    {"missing_signal": args.missing_signal}
+                    if args.rebuild and args.missing_signal is not None
+                    else None
+                ),
                 rebuild=args.rebuild)
             result = 0
         elif args.workers == 1:

@@ -84,6 +84,7 @@ def refresh_evaluations(
     end: str | None = None,
     settings: EvaluationSettings | None = None,
     daily_parameters: Mapping[str, Any] | None = None,
+    rebuild_parameters: Mapping[str, Any] | None = None,
     rebuild: bool = False,
 ) -> list[Path]:
     """Refresh a complete package, initializing missing evaluation records."""
@@ -122,7 +123,10 @@ def refresh_evaluations(
             raise ValueError(
                 f"evaluation config identifies another factor output: {column_dir}"
             )
-        parameters = config.get("parameters") or {}
+        parameters = dict(config.get("parameters") or {})
+        if rebuild and rebuild_parameters:
+            if "missing_signal" in rebuild_parameters:
+                parameters["missing_signal"] = rebuild_parameters["missing_signal"]
         if daily_update:
             if not config.get("files"):
                 raise ValueError(f"daily update requires complete evaluation results: {column_dir}; run Evaluate")

@@ -93,13 +93,13 @@ def _local_date(value: str) -> str:
     return parsed.astimezone().date().isoformat()
 
 
-def _watermark(payload: Mapping[str, Any], column_dir: Path) -> str:
-    filenames = ["ic.csv", "returns.csv"]
+def _watermark(payload: Mapping[str, Any], column_dir: Path) -> dict[str, str]:
+    filenames = {"ic": "ic.csv", "returns": "returns.csv"}
     if payload["parameters"].get("reference_factors"):
-        filenames.append("correlation.csv")
-    dates: list[str] = []
+        filenames["correlation"] = "correlation.csv"
+    dates: dict[str, str] = {}
     with duckdb.connect(":memory:", config={"threads": 1}) as connection:
-        for filename in filenames:
+        for metric, filename in filenames.items():
             row = connection.execute(
                 "SELECT MAX(TRY_CAST(date AS DATE)) FROM read_csv_auto(?, header=TRUE)",
                 [(column_dir / filename).as_posix()],
@@ -108,8 +108,8 @@ def _watermark(payload: Mapping[str, Any], column_dir: Path) -> str:
                 raise IncompleteEvaluationArtifacts(
                     f"evaluation artifact has no dates: {filename}"
                 )
-            dates.append(row[0].isoformat())
-    return min(dates)
+            dates[metric] = row[0].isoformat()
+    return dates
 
 
 def _csv_path(output_root: Path, factor_name: str, column: str, filename: str) -> Path:
@@ -129,7 +129,7 @@ def _test_metrics(
     column: str,
     variant: str | None,
     validation_end: str,
-    watermark: str,
+    watermarks: Mapping[str, str],
     has_references: bool,
 ) -> dict[str, Any]:
     if not variant:
@@ -157,7 +157,7 @@ def _test_metrics(
         )
         WHERE value IS NOT NULL AND isfinite(value)
         """,
-        [ic_path.as_posix(), variant, validation_end, watermark],
+        [ic_path.as_posix(), variant, validation_end, watermarks["ic"]],
     ).fetchone()
 
     returns_path = _csv_path(output_root, factor_name, column, "returns.csv")
@@ -189,7 +189,7 @@ def _test_metrics(
             AVG(turnover) FILTER (WHERE turnover IS NOT NULL AND isfinite(turnover))
         FROM daily_top
         """,
-        [returns_path.as_posix(), variant, validation_end, watermark],
+        [returns_path.as_posix(), variant, validation_end, watermarks["returns"]],
     ).fetchone()
 
     mean_abs_correlation = None
@@ -209,7 +209,7 @@ def _test_metrics(
             )
             WHERE value IS NOT NULL AND isfinite(value)
             """,
-            [correlation_path.as_posix(), variant, validation_end, watermark],
+            [correlation_path.as_posix(), variant, validation_end, watermarks["correlation"]],
         ).fetchone()
         mean_abs_correlation = correlation_row[0] if correlation_row else None
 
@@ -242,7 +242,7 @@ def _evaluation_scope(payload: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
     return signature, parameters["validation_end"]
 
 
-def _render_period_line(signature: Mapping[str, Any], watermark: str) -> str:
+def _render_period_line(signature: Mapping[str, Any], watermarks: Mapping[str, str]) -> str:
     parameters = signature["parameters"]
     train_end = parameters["train_end"]
     validation_end = parameters["validation_end"]
@@ -251,7 +251,9 @@ def _render_period_line(signature: Mapping[str, Any], watermark: str) -> str:
     return (
         f"评估时间划分：训练期 `{signature['begin']}..{train_end}`；"
         f"验证期 `{validation_begin}..{validation_end}`；"
-        f"测试期 `{test_begin}..{watermark}`。"
+        f"测试期 IC 至 `{watermarks['ic']}`；组合收益、换手、费用和净值至 "
+        f"`{watermarks['returns']}`；相关性至 "
+        f"`{watermarks.get('correlation', '—')}`。"
     )
 
 
@@ -261,7 +263,7 @@ def _make_row(
     payload: Mapping[str, Any],
     output_root: Path,
     factor_name: str,
-    watermark: str,
+    watermarks: Mapping[str, str],
     validation_end: str,
     connection: duckdb.DuckDBPyConnection,
 ) -> list[str]:
@@ -290,7 +292,7 @@ def _make_row(
         column=column,
         variant=selected_variant,
         validation_end=validation_end,
-        watermark=watermark,
+        watermarks=watermarks,
         has_references=bool(parameters.get("reference_factors")),
     )
     interval_begin = parameters["begin"]
@@ -298,7 +300,7 @@ def _make_row(
     test_date = _local_date(completed_at)
     cells: list[Any] = [
         test_date,
-        f"{interval_begin}..{watermark}",
+        f"{interval_begin}..{watermarks['returns']}",
         f"`{column}`",
         f"`{selected_variant}`" if selected_variant else "—",
         str(direction.get("top_side") or "—"),
@@ -312,7 +314,8 @@ def _make_row(
         _format_number(metrics["top_net_nav_mean"]),
         _format_number(metrics["top_turnover_mean"]),
         _format_number(metrics["mean_abs_correlation"]),
-        watermark,
+        f"IC:{watermarks['ic']}; returns:{watermarks['returns']}; "
+        f"correlation:{watermarks.get('correlation', '—')}",
         "complete",
         "规范评估产物",
     ]
@@ -386,8 +389,9 @@ def update_factor_readme(
         )
 
     payloads: dict[str, dict[str, Any]] = {}
+    watermark_by_column: dict[str, dict[str, str]] = {}
     signatures: list[dict[str, Any]] = []
-    watermarks: list[str] = []
+    watermarks: list[dict[str, str]] = []
     validation_ends: list[str] = []
     for column in columns:
         if failures and column in failures:
@@ -407,13 +411,18 @@ def update_factor_readme(
         signatures.append(signature)
         validation_ends.append(validation_end)
         watermarks.append(_watermark(payload, config_path.parent))
+        watermark_by_column[column] = watermarks[-1]
         payloads[column] = payload
 
     if signatures and any(signature != signatures[0] for signature in signatures[1:]):
         raise IncompleteEvaluationArtifacts(
             f"factor columns have inconsistent evaluation periods or parameters: {factor_name}"
         )
-    watermark = min(watermarks) if watermarks else "—"
+    watermark = {
+        metric: min(values[metric] for values in watermarks if metric in values)
+        for metric in ("ic", "returns", "correlation")
+        if any(metric in values for values in watermarks)
+    }
     validation_end = validation_ends[0] if validation_ends else "—"
 
     connection = duckdb.connect(":memory:", config={"threads": 1})
@@ -424,7 +433,7 @@ def update_factor_readme(
                 payload=payloads[column],
                 output_root=output_root,
                 factor_name=factor_name,
-                watermark=watermark,
+                watermarks=watermark_by_column[column],
                 validation_end=validation_end,
                 connection=connection,
             )

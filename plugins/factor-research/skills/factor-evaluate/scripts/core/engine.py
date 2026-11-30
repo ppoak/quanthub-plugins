@@ -85,6 +85,15 @@ class _EvaluationEngine(
             raise ValueError(f"factor data is unavailable: {self.factor_source}")
         self.begin = cfg.begin or self.factor_range[0]
         requested_end = cfg.end or self.factor_range[1]
+        if (
+            cfg.rebuild
+            and cfg.factor_name is not None
+            and requested_end > self.factor_range[1]
+        ):
+            raise ValueError(
+                "package rebuild end cannot exceed the latest factor data date; "
+                "use Factor Update after the factor data is extended"
+            )
         signal_target = min(requested_end, self.factor_range[1])
         if self.begin > signal_target:
             raise ValueError("evaluation begin must not be later than end")

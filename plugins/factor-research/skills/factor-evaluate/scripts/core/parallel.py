@@ -181,16 +181,15 @@ def _prepare_candidate_panel(
             process_end=process_dates[-1],
             materialize=False,
         )
-        if cfg.missing_signal == "liquidate":
-            signal_dates = storage.sql_literal((workspace / "signal_dates.parquet").as_posix())
-            storage.execute(
-                f"""
-                COPY (
-                    SELECT DISTINCT factor_column, date FROM {engine._factor_variants_relation}
-                    WHERE variant = 'raw'
-                ) TO {signal_dates} (FORMAT PARQUET)
-                """
-            )
+        signal_dates = storage.sql_literal((workspace / "signal_dates.parquet").as_posix())
+        storage.execute(
+            f"""
+            COPY (
+                SELECT DISTINCT factor_column, date FROM {engine._factor_variants_relation}
+                WHERE variant = 'raw'
+            ) TO {signal_dates} (FORMAT PARQUET)
+            """
+        )
         factor_column = storage.sql_literal(factor_columns[0])
         storage.execute(
             f"""
