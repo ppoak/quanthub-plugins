@@ -13,7 +13,7 @@ description: 补齐已有因子的最新数据，刷新验证、评估和总览�
 
 `--target` 可以填写因子包名，也可以填写项目 schema 中的组名，例如 active、core。同名时优先按组处理；每个包的全部列一起更新。
 
-先预览更新计划，不修改数据和文档：
+先预览更新计划，不修改数据和文档。预览会核对已有评估的因子身份、配置和三份 CSV 的内容哈希；若评估失效，先运行 Factor Evaluate，不要把结果当作已是最新：
 
 ```sh
 .venv/Scripts/python "<path-to-skill>/scripts/run_update.py" --target active --dry-run

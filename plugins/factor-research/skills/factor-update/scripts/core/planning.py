@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import json
 import re
 import uuid
@@ -211,32 +212,23 @@ def _validation_artifact_state(
 
 def _evaluation_artifact_state(
     *, project_root: Path, output_root: str | Path, factor_name: str,
-    factor_columns: Sequence[str],
+    factor_columns: Sequence[str], storage_factor_name: str | None = None,
 ) -> tuple[str, tuple[str, ...]] | None:
-    """Check the complete evaluation bundle before reporting up_to_date."""
+    """Use the same read-only bundle verifier as incremental evaluation."""
     root = resolve_output_root(output_root, project_root=project_root) / factor_name
-    required = ("ic.csv", "returns.csv", "correlation.csv", "config.json")
+    checker_path = Path(__file__).resolve().parents[3] / "factor-evaluate/scripts/core/check.py"
+    spec = importlib.util.spec_from_file_location("factor_metric_check", checker_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load evaluation verifier: {checker_path}")
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
     problems: list[str] = []
     for column in factor_columns:
-        directory = root / column
-        missing = [name for name in required
-                   if not (directory / name).is_file() or (directory / name).stat().st_size == 0]
-        if missing:
-            problems.append(f"{column}:missing_or_empty={','.join(missing)}")
-            continue
         try:
-            config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            problems.append(f"{column}:invalid_config")
-            continue
-        if not isinstance(config, dict) or config.get("status") not in {None, "complete"}:
-            problems.append(f"{column}:invalid_evaluation_status")
-        files = config.get("files")
-        if isinstance(files, dict):
-            expected = {str(value) for value in files.values()}
-            actual = {name for name in required if name != "config.json"}
-            if not actual.issubset(expected):
-                problems.append(f"{column}:evaluation_file_identity_mismatch")
+            checker.check_evaluation_config(root / column, project_root=project_root,
+                                            factor_name=factor_name, factor_source=storage_factor_name or factor_name)
+        except (OSError, ValueError) as exc:
+            problems.append(f"{column}: {exc}; run Factor Evaluate")
     if not problems:
         return None
     return "evaluation_stale", tuple(problems)
@@ -291,6 +283,13 @@ def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
             return UpdateResult(cfg.factor_name, "up_to_date", begin=begin, end=end,
                                 before_end=before_end, after_end=before_end)
         if cfg.dry_run:
+            if before_end and cfg.refresh_evaluation:
+                evaluation = _evaluation_artifact_state(project_root=root, output_root=cfg.factor_output_root,
+                                                        factor_name=cfg.factor_name, factor_columns=columns,
+                                                        storage_factor_name=cfg.storage_factor_name)
+                if evaluation:
+                    return UpdateResult(cfg.factor_name, evaluation[0], begin=begin, end=end, before_end=before_end,
+                                        after_end=before_end, message="; ".join(evaluation[1]))
             return UpdateResult(cfg.factor_name, "planned", begin=begin, end=end,
                                 before_end=before_end, after_end=before_end,
                                 compute_batch_days=cfg.compute_batch_days)
@@ -306,14 +305,16 @@ def _plan_refresh(cfg: UpdateConfig, *, end: str, before_end: str,
                                       factor_name=cfg.factor_name, factor_columns=columns,
                                       source_end=before_end, storage_factor_name=cfg.storage_factor_name)
     evaluation_state = _evaluation_artifact_state(project_root=project_root, output_root=cfg.factor_output_root,
-                                                  factor_name=cfg.factor_name, factor_columns=columns)
+                                                  factor_name=cfg.factor_name, factor_columns=columns,
+                                                  storage_factor_name=cfg.storage_factor_name)
     state = validation_state or evaluation_state
     status = state[0] if state else "up_to_date"
-    details = state[1] if state else ()
+    details = tuple(detail for issue in (validation_state, evaluation_state) if issue for detail in issue[1])
     if state is None and _refresh_failure_marker(project_root, cfg.factor_name).exists():
         status = "evaluation_stale"
-    blocked = validation_state is not None and not cfg.refresh_validation
+    blocked = ((validation_state is not None and not cfg.refresh_validation)
+               or (evaluation_state is not None and not cfg.refresh_evaluation))
     if cfg.dry_run or blocked or not (state or cfg.refresh_evaluation):
         return UpdateResult(cfg.factor_name, status, begin=before_end, end=end, before_end=before_end,
                             after_end=before_end, message="; ".join(details))
-    return UpdatePlan(cfg.factor_name, before_end, end, before_end, False, state is not None)
+    return UpdatePlan(cfg.factor_name, before_end, end, before_end, False, validation_state is not None)

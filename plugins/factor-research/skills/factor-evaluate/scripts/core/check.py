@@ -81,7 +81,12 @@ def check_evaluation_config(
     factor_data: str | Path | None = None,
 ) -> dict[str, Any]:
     """Require a consistent, complete metric bundle."""
-    config = evaluation_config(read_config(column_dir / "config.json"))
+    raw = read_config(column_dir / "config.json")
+    if raw.get("status", "complete") != "complete" or (
+        isinstance(raw.get("evaluation"), Mapping) and raw["evaluation"].get("status") != "complete"
+    ):
+        raise ValueError(f"complete evaluation is required: {column_dir}")
+    config = evaluation_config(raw)
     factor = config.get("factor")
     if not isinstance(factor, Mapping) or (
         factor.get("name") != factor_name or factor.get("column") != column_dir.name
