@@ -409,11 +409,12 @@ def update_factor_readme(
     # Prior rows are evidence for package acceptance, never new column outcomes.
     complete = bool(parameters) and not errors
     if complete:
-        prior_status = {column: _table_cells(line)[-2] for column, line in prior_rows}
+        prior_cells = {column: _table_cells(line) for column, line in prior_rows}
         for column in declared_columns:
             if column in results:
                 continue
-            if prior_status.get(column) != "complete":
+            cells = prior_cells.get(column, [])
+            if len(cells) != len(TABLE_HEADERS) or cells[-2] != "complete":
                 complete = False
                 break
             try:
