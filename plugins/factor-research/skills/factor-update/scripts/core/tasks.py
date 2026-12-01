@@ -89,7 +89,7 @@ def calculate(cfg: UpdateConfig, plan: UpdatePlan) -> str | None:
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
                  "--threads", str(cfg.threads), "--compute-batch-days", str(cfg.compute_batch_days),
                  "--temp-directory", temp.as_posix(), "--project-root", root.as_posix(),
-                 "--require-values", "--no-readme-update"]
+                 "--no-readme-update"]
     for flag, value in (("--memory-limit", cfg.memory_limit),
                         ("--storage-factor-name", cfg.storage_factor_name), ("--factor-module", cfg.factor_module)):
         if value is not None:

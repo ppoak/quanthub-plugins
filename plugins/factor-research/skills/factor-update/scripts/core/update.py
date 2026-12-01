@@ -30,13 +30,14 @@ def _write_refresh_failure_marker(
     factor_name: str,
     *,
     end: str,
+    validation_begin: str | None,
     messages: Sequence[str],
 ) -> None:
     marker = _refresh_failure_marker(project_root, factor_name)
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text(
         json.dumps(
-            {"factor_name": factor_name, "end": end, "messages": list(messages)},
+            {"factor_name": factor_name, "end": end, "validation_begin": validation_begin, "messages": list(messages)},
             ensure_ascii=True,
             indent=2,
         ),
@@ -58,14 +59,21 @@ def refresh_outputs(cfg: UpdateConfig, plan: UpdatePlan) -> tuple[list[str], boo
         return ["calculation completed with no eligible rows; validation/evaluation await factor data"], False
     messages: list[str] = []
     failed = False
-    validation_dates = [day for day in dates if plan.begin <= day <= plan.end] if plan.calculate else dates
+    marker = _refresh_failure_marker(root, cfg.factor_name)
+    previous_begin = json.loads(marker.read_text(encoding="utf-8")).get("validation_begin") if marker.exists() else None
+    begin = plan.begin if plan.calculate else dates[-5:][0]
+    if previous_begin:
+        begin = min(begin, previous_begin)
+    validation_dates = [day for day in dates if begin <= day <= plan.end]
+    failed_begin = None
     if plan.refresh_validation and validation_dates:
         try:
-            path = refresh_validation(factor_name=cfg.factor_name, begin=validation_dates[-5] if len(validation_dates) >= 5 else validation_dates[0],
-                                      end=validation_dates[-1], cfg=cfg, project_root=root)
+            path = refresh_validation(factor_name=cfg.factor_name, begin=validation_dates[0], end=validation_dates[-1],
+                                      cfg=cfg, project_root=root)
             messages.append(f"validation={path}")
         except Exception as exc:
             failed = True
+            failed_begin = validation_dates[0]
             messages.append(f"validation_failed={type(exc).__name__}: {exc}")
     elif plan.refresh_validation:
         messages.append("validation=skipped_no_updated_output")
@@ -77,7 +85,7 @@ def refresh_outputs(cfg: UpdateConfig, plan: UpdatePlan) -> tuple[list[str], boo
             failed = True
             messages.append(f"evaluation_failed={type(exc).__name__}: {exc}")
     if failed:
-        _write_refresh_failure_marker(root, cfg.factor_name, end=plan.end, messages=messages)
+        _write_refresh_failure_marker(root, cfg.factor_name, end=plan.end, validation_begin=failed_begin, messages=messages)
     else:
         _clear_refresh_failure_marker(root, cfg.factor_name)
     return messages, failed
