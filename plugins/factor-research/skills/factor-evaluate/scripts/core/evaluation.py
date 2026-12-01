@@ -131,60 +131,6 @@ def _package_columns(
     return select_factor_columns(module, requested)
 
 
-def _write_factor_readmes(
-    args: Namespace,
-    *,
-    factor_names: Sequence[str],
-    project_root: Path,
-) -> int:
-    output_root = resolve_output_root(args.output_dir, project_root=project_root)
-    factor_zoo_root = resolve_factor_zoo_root(
-        project_root=project_root,
-        factor_zoo_root=args.factor_zoo_root,
-    )
-    for factor_name in factor_names:
-        columns = _package_columns(
-            factor_name,
-            factor_zoo_root=args.factor_zoo_root,
-            project_root=project_root,
-        )
-        readme_path = factor_zoo_root / factor_name / "README.md"
-        update_acceptance(readme_path, 7, False)
-        failures = {label.removeprefix(f"{factor_name}."): error
-                    for labels, error in getattr(args, "evaluation_failures", {}).items()
-                    for label in labels.split(", ") if label.startswith(f"{factor_name}.")}
-        print(f"Evaluate {factor_name} | phase=updating README", flush=True)
-        try:
-            changed = update_factor_readme(
-                readme_path=readme_path,
-                output_root=output_root,
-                factor_name=factor_name,
-                columns=columns,
-                project_root=project_root,
-                failures=failures,
-            )
-        except IncompleteEvaluationArtifacts as exc:
-            update_factor_readme(
-                readme_path=readme_path, output_root=output_root, factor_name=factor_name,
-                columns=columns, project_root=project_root,
-                failures={column: str(exc) for column in columns},
-            )
-            print(f"README writeback failed for {factor_name}: {exc}", flush=True)
-            return 1
-        except Exception as exc:  # noqa: BLE001 - report writeback failures to the CLI.
-            print(
-                f"README writeback failed for {factor_name}: "
-                f"{type(exc).__name__}: {exc}",
-                flush=True,
-            )
-            return 1
-        if failures:
-            return 1
-        action = "updated" if changed else "already current"
-        print(f"Factor README {action}: {readme_path.as_posix()}", flush=True)
-    return 0
-
-
 def _evaluation_tasks(
     args: Namespace,
     *,
@@ -193,6 +139,9 @@ def _evaluation_tasks(
     group_size = int(args.worker_column_group_size)
     if group_size <= 0:
         raise ValueError("--worker-column-group-size must be positive")
+    # README outcomes must be attributable even if a computation fails before writing.
+    if "readme" in (args.operation or ()):
+        group_size = 1
     tasks: list[_EvaluationTask] = []
     for factor_name, columns in selected.items():
         for index in range(0, len(columns), group_size):
@@ -444,11 +393,14 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
     if args.workers <= 0:
         raise ValueError("workers must be positive")
     selected = _selected_columns(args, project_root=root)
-    packages = [name for name in selected if name is not None]
-    if "readme" in operations:
-        zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=args.factor_zoo_root)
-        for name in packages:
-            update_acceptance(zoo / name / "README.md", 7, False)
+    write_readme = "readme" in operations
+    zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=args.factor_zoo_root) if write_readme else None
+    if zoo is not None:
+        for name in selected:
+            if name is not None:
+                update_acceptance(zoo / name / "README.md", 7, False)
+    result = 0
+    compute_errors = {}
     if "evaluate" in operations:
         tasks = _evaluation_tasks(args, selected=selected)
         if args.workers == 1:
@@ -456,20 +408,48 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
         else:
             result = _run_parallel(args, project_root=root, tasks=tasks)
         if result:
-            return result
+            if not write_readme:
+                return result
+            compute_errors = args.evaluation_failures
+    if not operations & {"check", "plot", "readme"}:
+        return result
+
     output = resolve_output_root(args.output_dir, project_root=root)
+    checker = check_metrics if args.factor_data else check_evaluation_config
+    options = {"factor_data": args.factor_data} if args.factor_data else {}
     for name, columns in selected.items():
         directory = output / name if name is not None else output
-        if operations & {"check", "plot", "readme"}:
-            # Selecting package input always selects its prerequisite contract.
-            checker = check_metrics if args.factor_data else check_evaluation_config
-            for column in columns:
-                options = {"factor_data": args.factor_data} if args.factor_data else {}
-                checker(directory / column, factor_name=name,
+        results = {}
+        for column in columns:
+            label = f"{name}.{column}"
+            if label in compute_errors:
+                results[column] = compute_errors[label]
+                continue
+            try:
+                results[column] = checker(directory / column, factor_name=name,
                     factor_source=name, project_root=root, **options)
                 if "plot" in operations:
                     from .visualize import render
                     render(project_root=root, factor_name=name, factor_column=column, output_dir=output)
-    if "readme" in operations:
-        return _write_factor_readmes(args, factor_names=packages, project_root=root)
-    return 0
+            except Exception as exc:
+                if not write_readme:
+                    raise
+                results[column] = f"{type(exc).__name__}: {exc}"
+        if zoo is not None and name is not None:
+            path = zoo / name / "README.md"
+            try:
+                changed = update_factor_readme(
+                    readme_path=path, output_root=output, factor_name=name, results=results,
+                    declared_columns=_package_columns(name, factor_zoo_root=zoo, project_root=root),
+                    project_root=root,
+                )
+            except IncompleteEvaluationArtifacts as exc:
+                print(f"Incomplete evaluation for {name}: {exc}", flush=True)
+                result = 1
+            except Exception as exc:
+                print(f"README writeback failed for {name}: {exc}", flush=True)
+                result = 1
+            else:
+                action = "updated" if changed else "already current"
+                print(f"Factor README {action}: {path.as_posix()}", flush=True)
+    return result

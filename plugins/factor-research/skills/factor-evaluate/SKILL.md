@@ -48,7 +48,9 @@ description: 评估因子包或已有评分数据，计算 IC、组合收益和�
 | `evaluate` | 计算所选任务 |
 | `check` | 检查完整结果及其使用的数据 |
 | `plot` | 检查完整结果并生成总览图 |
-| `readme` | 更新因子包 README 第 8 节和评估验收项，需完整指标和总览图 |
+| `readme` | 逐列更新因子包 README 第 8 节，并核对第 4 节的包级验收项 |
+
+README 只回写本次选中的列；`--target active` 不补写未登记列，`--factor-column` 不改其他列的原记录。所选列的指标、验证和总览图齐备才记为 `complete`；某列失败只在该行记 `fail` 和原因，其他列继续处理，命令最终返回非零。第 4 节第 7 项按**全部声明列**验收：即使本次选列全部成功，未选列缺少完整记录、有效产物或总览图，或各列评估参数不一致，也不勾选。
 
 ```sh
 # Evaluate a package, check results, plot and update its README.

@@ -233,23 +233,13 @@ def _test_metrics(
     }
 
 
-def _evaluation_scope(payload: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
-    parameters = payload["parameters"]
-    signature = {
-        "begin": parameters["begin"],
-        "parameters": parameters,
-    }
-    return signature, parameters["validation_end"]
-
-
-def _render_period_line(signature: Mapping[str, Any], watermarks: Mapping[str, str]) -> str:
-    parameters = signature["parameters"]
+def _render_period_line(parameters: Mapping[str, Any], watermarks: Mapping[str, str]) -> str:
     train_end = parameters["train_end"]
     validation_end = parameters["validation_end"]
     validation_begin = (date.fromisoformat(train_end) + timedelta(days=1)).isoformat()
     test_begin = (date.fromisoformat(validation_end) + timedelta(days=1)).isoformat()
     return (
-        f"评估时间划分：训练期 `{signature['begin']}..{train_end}`；"
+        f"评估时间划分：本次通过列的训练期 `{parameters['begin']}..{train_end}`；"
         f"验证期 `{validation_begin}..{validation_end}`；"
         f"测试期 IC 至 `{watermarks['ic']}`；组合收益、换手、费用和净值至 "
         f"`{watermarks['returns']}`；相关性至 "
@@ -322,38 +312,28 @@ def _make_row(
     return [_format_cell(value) for value in cells]
 
 
-def _render_table(rows: Sequence[Sequence[str]]) -> list[str]:
-    rendered_rows = [
-        "| " + " | ".join(_format_cell(value) for value in row) + " |" for row in rows
-    ]
-    return [TABLE_HEADER_LINE, TABLE_SEPARATOR, *rendered_rows]
+def _render_row(cells: Sequence[str]) -> str:
+    return "| " + " | ".join(_format_cell(value) for value in cells) + " |"
 
 
-def _replace_managed_block(
-    section: list[str], *, period_line: str, table_lines: list[str]
-) -> list[str]:
-    starts = [
-        i for i, line in enumerate(section) if line.strip() == RESULTS_START_MARKER
-    ]
+def _managed_rows(section: list[str]) -> tuple[int, int, list[tuple[str, str]]]:
+    starts = [i for i, line in enumerate(section) if line.strip() == RESULTS_START_MARKER]
     ends = [i for i, line in enumerate(section) if line.strip() == RESULTS_END_MARKER]
     if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
         raise ValueError("factor README requires one evaluation results block")
-    body = _managed_body(period_line, _table_rows_from_lines(table_lines))
-    return [*section[:starts[0]], *body, *section[ends[0] + 1:]]
+    table = [line for line in section[starts[0] + 1:ends[0]] if line.lstrip().startswith("|")]
+    rows = []
+    for line in table[2:]:  # Skip the header and separator, but keep original data lines verbatim.
+        cells = _table_cells(line)
+        if len(cells) >= 3 and (column := cells[2].strip("`")) != "<factor_column>":
+            rows.append((column, line))
+    return starts[0], ends[0], rows
 
 
-def _managed_body(period_line: str, rows: Sequence[Sequence[str]]) -> list[str]:
-    return [
-        RESULTS_START_MARKER,
-        period_line,
-        "",
-        *_render_table(rows),
-        RESULTS_END_MARKER,
-    ]
-
-
-def _table_rows_from_lines(lines: Sequence[str]) -> list[list[str]]:
-    return [_table_cells(line) for line in lines[2:] if line.lstrip().startswith("|")]
+def _require_overview(directory: Path) -> None:
+    path = directory / "overview.png"
+    if not path.is_file() or not path.stat().st_size:
+        raise IncompleteEvaluationArtifacts(f"missing or empty overview: {path.as_posix()}")
 
 
 def _write_atomic(path: Path, content: str) -> None:
@@ -377,94 +357,88 @@ def update_factor_readme(
     readme_path: Path,
     output_root: Path,
     factor_name: str,
-    columns: Sequence[str],
-    project_root: str | Path = ".",
-    failures: Mapping[str, str] | None = None,
+    results: Mapping[str, dict[str, Any] | str],
+    declared_columns: Sequence[str],
+    project_root: Path,
 ) -> bool:
-    if not readme_path.is_file():
-        raise FileNotFoundError(f"factor README not found: {readme_path.as_posix()}")
-    if not columns:
-        raise IncompleteEvaluationArtifacts(
-            f"no declared factor columns for {factor_name}"
-        )
-
-    payloads: dict[str, dict[str, Any]] = {}
-    watermark_by_column: dict[str, dict[str, str]] = {}
-    signatures: list[dict[str, Any]] = []
-    watermarks: list[dict[str, str]] = []
-    validation_ends: list[str] = []
-    for column in columns:
-        if failures and column in failures:
-            continue
-        config_path = output_root / factor_name / column / "config.json"
-        try:
-            payload = check_evaluation_config(
-                config_path.parent,
-                factor_name=factor_name,
-                project_root=project_root,
-            )
-        except (OSError, ValueError) as exc:
-            raise IncompleteEvaluationArtifacts(str(exc)) from exc
-        for filename in ("ic.csv", "returns.csv", "correlation.csv"):
-            _csv_path(output_root, factor_name, column, filename)
-        signature, validation_end = _evaluation_scope(payload)
-        signatures.append(signature)
-        validation_ends.append(validation_end)
-        watermarks.append(_watermark(payload, config_path.parent))
-        watermark_by_column[column] = watermarks[-1]
-        payloads[column] = payload
-
-    if signatures and any(signature != signatures[0] for signature in signatures[1:]):
-        raise IncompleteEvaluationArtifacts(
-            f"factor columns have inconsistent evaluation periods or parameters: {factor_name}"
-        )
-    watermark = {
-        metric: min(values[metric] for values in watermarks if metric in values)
-        for metric in ("ic", "returns", "correlation")
-        if any(metric in values for values in watermarks)
-    }
-    validation_end = validation_ends[0] if validation_ends else "—"
-
-    connection = duckdb.connect(":memory:", config={"threads": 1})
-    try:
-        rows = [
-            _make_row(
-                column=column,
-                payload=payloads[column],
-                output_root=output_root,
-                factor_name=factor_name,
-                watermarks=watermark_by_column[column],
-                validation_end=validation_end,
-                connection=connection,
-            )
-            for column in columns if column in payloads
-        ]
-    finally:
-        connection.close()
-
+    """Merge checked column payloads or their errors, then decide package acceptance."""
     original = readme_path.read_text(encoding="utf-8")
     lines = original.splitlines()
     start, end = _section_bounds(lines)
-    section = lines[start:end]
-    for column, error in (failures or {}).items():
-        row = ["—"] * len(TABLE_HEADERS)
-        row[0], row[2], row[-2], row[-1] = date.today().isoformat(), f"`{column}`", "fail", error
-        rows.append(row)
-    period_line = (_render_period_line(signatures[0], watermark) if signatures
-                   else "评估时间划分：本次评估失败，原因见表格。")
-    rendered_table = _render_table(rows)
-    updated_section = _replace_managed_block(
-        section,
-        period_line=period_line,
-        table_lines=rendered_table,
-    )
-    updated = "\n".join([*lines[:start], *updated_section, *lines[end:]]) + "\n"
-    complete = not failures and len(payloads) == len(columns) and all(
-        (output_root / factor_name / column / "overview.png").is_file()
-        and (output_root / factor_name / column / "overview.png").stat().st_size > 0
-        for column in columns)
-    updated = set_acceptance(updated, 7, complete)
-    if updated == original:
-        return False
-    _write_atomic(readme_path, updated)
-    return True
+    first, last, prior_rows = _managed_rows(lines[start:end])
+    rows = {}
+    package_dir = output_root / factor_name
+    errors = []
+    parameters = []
+    watermarks = []
+    with duckdb.connect(":memory:", config={"threads": 1}) as connection:
+        for column, result in results.items():
+            if isinstance(result, str):
+                error = result
+            else:
+                try:
+                    directory = package_dir / column
+                    _require_overview(directory)
+                    dates = _watermark(result, directory)
+                    cells = _make_row(
+                        column=column, payload=result, output_root=output_root,
+                        factor_name=factor_name, watermarks=dates,
+                        validation_end=result["parameters"]["validation_end"], connection=connection,
+                    )
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {exc}"
+                else:
+                    parameters.append(result["parameters"])
+                    watermarks.append(dates)
+                    rows[column] = _render_row(cells)
+                    continue
+            cells = ["—"] * len(TABLE_HEADERS)
+            cells[0], cells[2], cells[-2], cells[-1] = date.today().isoformat(), f"`{column}`", "fail", error
+            rows[column] = _render_row(cells)
+            errors.append(f"{column}: {error}")
+
+    if not parameters:
+        period = "评估时间划分：本次所选列均未通过，原因见表格。"
+    elif any(value != parameters[0] for value in parameters[1:]):
+        period = "评估时间划分：本次所选列的评估区间或参数不一致，请分别查看各列结果。"
+        errors.append(f"factor columns have inconsistent evaluation periods or parameters: {factor_name}")
+    else:
+        dates = {key: min(item[key] for item in watermarks) for key in watermarks[0]}
+        period = _render_period_line(parameters[0], dates)
+
+    # Prior rows are evidence for package acceptance, never new column outcomes.
+    complete = bool(parameters) and not errors
+    if complete:
+        prior_status = {column: _table_cells(line)[-2] for column, line in prior_rows}
+        for column in declared_columns:
+            if column in results:
+                continue
+            if prior_status.get(column) != "complete":
+                complete = False
+                break
+            try:
+                directory = package_dir / column
+                _require_overview(directory)
+                previous = check_evaluation_config(directory, factor_name=factor_name,
+                                                   factor_source=factor_name, project_root=project_root)
+            except Exception:  # Invalid unselected artifacts only block package acceptance.
+                complete = False
+                break
+            if previous["parameters"] != parameters[0]:
+                complete = False
+                break
+
+    merged = []
+    for column, line in prior_rows:
+        if column not in results:
+            merged.append(line)
+        elif column in rows:
+            merged.append(rows.pop(column))
+    merged.extend(rows.values())
+    lines[start + first + 1:start + last] = [period, "", TABLE_HEADER_LINE, TABLE_SEPARATOR, *merged]
+    updated = set_acceptance("\n".join(lines) + "\n", 7, complete)
+    if updated != original:
+        _write_atomic(readme_path, updated)
+    if errors:
+        raise IncompleteEvaluationArtifacts("; ".join(errors))
+    return updated != original
