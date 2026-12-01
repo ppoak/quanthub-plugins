@@ -106,6 +106,7 @@ def refresh_validation(
     end: str,
     cfg: UpdateConfig,
     project_root: Path,
+    retry: bool = False,
 ) -> str:
     """Run a bounded recent validation after a successful factor update."""
 
@@ -149,6 +150,8 @@ def refresh_validation(
         "--no-readme-update",
         "--daily-update",
     ]
+    if retry:
+        validation_args.append("--retry-failed-range")
     if cfg.validation_memory_limit:
         validation_args.extend(("--memory-limit", cfg.validation_memory_limit))
     if cfg.storage_factor_name:

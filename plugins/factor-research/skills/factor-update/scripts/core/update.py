@@ -61,15 +61,13 @@ def refresh_outputs(cfg: UpdateConfig, plan: UpdatePlan) -> tuple[list[str], boo
     failed = False
     marker = _refresh_failure_marker(root, cfg.factor_name)
     previous_begin = json.loads(marker.read_text(encoding="utf-8")).get("validation_begin") if marker.exists() else None
-    begin = plan.begin if plan.calculate else dates[-5:][0]
-    if previous_begin:
-        begin = min(begin, previous_begin)
+    begin = previous_begin or (plan.begin if plan.calculate else dates[-5:][0])
     validation_dates = [day for day in dates if begin <= day <= plan.end]
     failed_begin = None
-    if plan.refresh_validation and validation_dates:
+    if (plan.refresh_validation or previous_begin) and validation_dates:
         try:
             path = refresh_validation(factor_name=cfg.factor_name, begin=validation_dates[0], end=validation_dates[-1],
-                                      cfg=cfg, project_root=root)
+                                      cfg=cfg, project_root=root, retry=bool(previous_begin))
             messages.append(f"validation={path}")
         except Exception as exc:
             failed = True
