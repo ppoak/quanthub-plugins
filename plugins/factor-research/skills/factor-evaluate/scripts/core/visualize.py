@@ -6,7 +6,7 @@ of ``factor-protocol`` and never changes canonical CSV or JSON artifacts.
 
 from __future__ import annotations
 
-from .check import evaluation_files_match
+from .check import evaluation_config, evaluation_files_match
 
 import json
 from pathlib import Path
@@ -60,7 +60,7 @@ def _parse_date(value: str | None, *, label: str) -> pd.Timestamp | None:
 
 def _read_config(path: Path) -> dict:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return evaluation_config(json.loads(path.read_text(encoding="utf-8")))
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot read evaluation config: {path}") from exc
 
@@ -70,9 +70,8 @@ def _infer_test_window(
     frames: Iterable[pd.DataFrame],
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
     frames = tuple(frames)
-    evaluation = config.get("evaluation", {})
-    evaluation_begin = _parse_date(evaluation.get("begin"), label="evaluation begin")
-    parameters = evaluation.get("parameters", {})
+    parameters = config["parameters"]
+    evaluation_begin = _parse_date(parameters["begin"], label="evaluation begin")
     begin_exclusive = _parse_date(parameters.get("validation_end"), label="test begin")
     begin = (
         begin_exclusive + pd.Timedelta(days=1) if begin_exclusive is not None else None
@@ -82,7 +81,7 @@ def _infer_test_window(
         for frame in frames
         if not frame.empty
     ]
-    end = min(date_ends) if date_ends else None
+    end = max(date_ends) if date_ends else None
 
     dates = pd.concat((frame["date"] for frame in frames), ignore_index=True)
     if evaluation_begin is not None:
@@ -115,8 +114,7 @@ def _load_inputs(
     _require_columns(returns, REQUIRED_RETURN_COLUMNS, "returns.csv")
     _require_columns(correlation, REQUIRED_CORRELATION_COLUMNS, "correlation.csv")
     config = _read_config(column_dir / "config.json")
-    evaluation = config.get("evaluation", {})
-    if evaluation.get("status") != "complete" or not evaluation_files_match(column_dir, evaluation):
+    if not evaluation_files_match(column_dir, config):
         raise ValueError("overview requires complete matching metric files")
     for frame in (ic, returns, correlation):
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce").dt.normalize()
@@ -467,30 +465,40 @@ def build_figure(
     turnover_window: int,
     return_column: str,
     horizon_days: int = 5,
+    ic_end: pd.Timestamp | None = None,
+    returns_end: pd.Timestamp | None = None,
+    correlation_end: pd.Timestamp | None = None,
 ) -> Figure:
     if turnover_window <= 0:
         raise ValueError("turnover_window must be positive")
     if return_column not in {"gross_return", "net_return_5bps"}:
         raise ValueError("return_column must be gross_return or net_return_5bps")
 
-    filtered_ic = _filter_window(ic, begin, end)
-    filtered_returns = _filter_window(returns, begin, end)
-    filtered_correlation = _filter_window(correlation, begin, end)
-    aligned_returns = _align_portfolio_sequences(returns, begin, end, horizon_days)
+    ic_end = ic_end or end
+    returns_end = returns_end or end
+    correlation_end = correlation_end or end
+    filtered_ic = _filter_window(ic, begin, ic_end)
+    filtered_returns = _filter_window(returns, begin, returns_end)
+    filtered_correlation = _filter_window(correlation, begin, correlation_end)
+    aligned_returns = _align_portfolio_sequences(returns, begin, returns_end, horizon_days)
     if (
         filtered_ic.empty
         or filtered_returns.empty
         or aligned_returns.empty
-        or filtered_correlation.empty
     ):
         raise ValueError("the selected window has incomplete evaluation data")
 
+    has_correlation = not filtered_correlation.empty
+    row_count = 6 if has_correlation else 5
+    height_ratios = [1.3, 1.45, 1.6, 1.35, 1.4]
+    if has_correlation:
+        height_ratios.append(1.35)
     figure = plt.figure(figsize=(24, 32), facecolor="white")
     grid = GridSpec(
-        6,
+        row_count,
         1,
         figure=figure,
-        height_ratios=[1.3, 1.45, 1.6, 1.35, 1.4, 1.35],
+        height_ratios=height_ratios,
         hspace=0.48,
         top=0.96,
         bottom=0.035,
@@ -517,8 +525,9 @@ def build_figure(
     top_axes = [figure.add_subplot(top_grid[0, index]) for index in range(3)]
     _plot_top_nav(top_axes, aligned_returns)
 
-    correlation_axis = figure.add_subplot(grid[5, 0])
-    _plot_correlation(correlation_axis, filtered_correlation)
+    if has_correlation:
+        correlation_axis = figure.add_subplot(grid[5, 0])
+        _plot_correlation(correlation_axis, filtered_correlation)
 
     figure.suptitle(
         f"Evaluation overview: {column}\n{begin.date().isoformat()} to {end.date().isoformat()}",
@@ -561,8 +570,20 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
     end = _parse_date(test_end, label="test-end") or inferred_end
     if begin > end:
         raise ValueError("test-begin must not be later than test-end")
+    def last_date(frame: pd.DataFrame) -> pd.Timestamp | None:
+        if frame.empty or frame["date"].dropna().empty:
+            return None
+        return pd.Timestamp(frame["date"].max()).normalize()
+
+    metric_ends = {
+        "ic": last_date(ic),
+        "returns": last_date(returns),
+        "correlation": last_date(correlation),
+    }
+    if metric_ends["ic"] is None or metric_ends["returns"] is None:
+        raise ValueError("ic.csv and returns.csv must contain at least one valid date")
     horizon_days = int(
-        config.get("evaluation", {}).get("parameters", {}).get("horizon_days", 5)
+        config["parameters"]["horizon_days"]
     )
     figure = build_figure(
         column=column,
@@ -571,6 +592,13 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
         correlation=correlation,
         begin=begin,
         end=end,
+        ic_end=min(end, metric_ends["ic"]),
+        returns_end=min(end, metric_ends["returns"]),
+        correlation_end=(
+            min(end, metric_ends["correlation"])
+            if metric_ends["correlation"] is not None
+            else None
+        ),
         turnover_window=int(turnover_window),
         return_column=return_column,
         horizon_days=horizon_days,

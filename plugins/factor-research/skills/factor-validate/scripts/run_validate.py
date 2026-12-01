@@ -31,14 +31,13 @@ from factor_protocol.artifacts import (
     dataset_manifest,
     factor_column_output,
     manifest_reference,
-    manifests_match,
     read_config,
     replace_column_directory,
     stage_column_directory,
     write_config,
 )
 from factor_protocol.fingerprint import factor_definition_fingerprint
-from factor_protocol.identity import require_identity
+from factor_protocol.identity import read_identity, require_identity
 from factor_protocol.loader import load_module_from_path, resolve_factor_package
 from factor_protocol.protocol import FactorValidationDefinition, resolve_factor_columns
 from factor_protocol.readme import set_acceptance
@@ -360,19 +359,13 @@ def _expected_column(
     *,
     allow_generic: bool = False,
 ) -> str:
-    inferred = [
-        column for column in frame.columns if str(column).startswith("expected_")
-    ]
-    candidates = [
-        f"expected_{factor_column}",
-    ]
-    if allow_generic or len(inferred) == 1:
-        candidates.extend((f"expected_{factor_name}", "expected"))
+    candidates = [f"expected_{factor_column}", f"{factor_column}_expected"]
+    if allow_generic:
+        candidates.extend((f"expected_{factor_name}", "expected_value", "expected"))
     for candidate in candidates:
         if candidate in frame.columns:
             return candidate
-    if len(inferred) == 1:
-        return str(inferred[0])
+
     raise ValueError(
         "validation audit must provide an expected column mapped to "
         f"{factor_column}; generic expected columns are only allowed for a single-column audit"
@@ -637,6 +630,62 @@ def _select_validation_dates(
     return ()
 
 
+def _prior_validation_control(
+    directory: Path, storage: FactorStorage, fingerprint: str, before: str,
+) -> tuple[str, str] | None:
+    config = read_config(directory / "config.json")
+    factor = config.get("factor", {})
+    if (factor.get("name") != directory.parent.name or factor.get("column") != directory.name
+            or (config.get("input") or directory.parent.name) != storage.factor_name):
+        return None
+    proof = config.get("validation")
+    if proof == "fail":
+        prior = config.get("validation_control", {})
+        if prior.get("fingerprint") == fingerprint and prior["date"] < before:
+            return prior["date"], prior["code"]
+        return None
+    valid = ((isinstance(proof, Mapping) and proof.get("status", "pass") == "pass"
+              and proof.get("fingerprint") == fingerprint) or (proof is None and config.get("files")))
+    path = directory / "audit.csv"
+    if not valid or not path.is_file() or not path.stat().st_size:
+        return None
+    audit = pd.read_csv(path, dtype={"date": str, "code": str})
+    if not {"date", "code", "sample_key", "stored_value", "expected_value"}.issubset(audit):
+        return None
+    positive = audit.loc[(audit.date < before) & audit.sample_key.eq("both")
+                         & np.isfinite(audit.stored_value) & np.isfinite(audit.expected_value)]
+    if positive.empty:
+        return None
+    day = positive.date.max()
+    return day, positive.loc[positive.date.eq(day), "code"].iloc[0]
+
+
+def _daily_null_sample(
+    storage: FactorStorage, columns: Sequence[str], begin: str, end: str, directory: Path,
+    fingerprint: str, dates: Sequence[str], *, retry: bool = False,
+) -> tuple[Sequence[str], dict[str, tuple[str, str]]]:
+    """Include every all-NULL day and, on retry, every pending partition."""
+    scan = storage.partition_scan_sql(storage.factor_name, begin=begin, end=end)
+    counts = ", ".join(f"COUNT({storage.identifier(col)})" for col in columns)
+    coverage = storage.execute(f"SELECT date, {counts} FROM {scan} GROUP BY date ORDER BY date").fetchall()
+    if retry:
+        dates = tuple(str(row[0]) for row in coverage)
+    empty = {col: [str(row[0]) for row in coverage if row[i] == 0] for i, col in enumerate(columns, 1)}
+    null_days = {day for days in empty.values() for day in days}
+    if not null_days:
+        return dates, {}
+    controls = {}
+    for col, days in empty.items():
+        if not days:
+            continue
+        control = _prior_validation_control(directory / col, storage, fingerprint, days[0])
+        if control is None:
+            raise ValueError(f"sample_insufficient: no verified non-null control before {days[0]} for {col}")
+        controls[col] = control
+    selected_dates = set(dates) | null_days | {day for day, _ in controls.values()}
+    return tuple(sorted(selected_dates)), controls
+
+
 def _summary(
     audit: pd.DataFrame,
     *,
@@ -760,8 +809,9 @@ def _compute_standard_audit(
     ) = None,
     validation_input_columns: Sequence[str],
     factor_columns: Sequence[str] | None = None,
+    full_cross_section: bool = False,
 ) -> Path:
-    """Write bounded independent expected values for the canonical audit."""
+    """Write independent expected values for the canonical audit."""
 
     package = resolve_factor_package(
         cfg.factor_name,
@@ -810,6 +860,8 @@ def _compute_standard_audit(
         end=audit_end,
         codes=effective_codes,
     )
+    if full_cross_section:
+        effective_cfg = replace(effective_cfg, codes=None)
     source = _read_source(storage, validation_input_columns, effective_cfg)
     begin_date = pd.Timestamp(effective_cfg.begin).date()
     end_date = pd.Timestamp(effective_cfg.end).date()
@@ -841,6 +893,8 @@ def _compute_standard_audit(
             audit = pd.DataFrame()
         audit = audit.copy()
         if audit.empty:
+            if full_cross_section:
+                raise ValueError(f"empty independent audit for {factor_column} on {cfg.end}")
             audits.append(
                 pd.DataFrame(columns=["date", "code", f"expected_{factor_column}"])
             )
@@ -850,6 +904,8 @@ def _compute_standard_audit(
                 raise ValueError(f"validation audit must contain {key}")
         audit["date"] = pd.to_datetime(audit["date"], errors="coerce").dt.date
         audit["code"] = audit["code"].astype(str)
+        if full_cross_section and audit["date"].isna().any():
+            raise ValueError(f"invalid audit date for {factor_column}")
         audit = audit[
             audit["date"].notna()
             & (audit["date"] >= begin_date)
@@ -859,8 +915,10 @@ def _compute_standard_audit(
             audit,
             cfg.factor_name,
             factor_column,
-            allow_generic=len(columns) == 1,
+            allow_generic=len(available_columns) == 1 or (shared_audit.empty and cfg.factor_name not in available_columns),
         )
+        if full_cross_section and set(audit["code"]) != set(cfg.codes or ()):
+            raise ValueError(f"incomplete independent keys for {factor_column} on {cfg.end}")
         selected = audit[["date", "code", expected_col]].rename(
             columns={expected_col: f"expected_{factor_column}"}
         )
@@ -912,6 +970,7 @@ def native_validator(
         memory_limit: str | None = None,
         temp_directory: str | Path | None = None,
         project_root: str | Path | None = None,
+        full_cross_section: bool = False,
         **_: Any,
     ) -> Path:
         module = inspect.getmodule(compute_validation_audit)
@@ -944,11 +1003,57 @@ def native_validator(
             compute_validation_audit=compute_validation_audit,
             compute_validation_audits=compute_validation_audits,
             validation_input_columns=validation_input_columns,
+            full_cross_section=full_cross_section,
             factor_columns=factor_columns,
         )
 
     validate_factor.__name__ = "validate_factor"
     return validate_factor
+
+
+def _validator_audit(validator, kwargs):
+    result = call_validator(validator, kwargs)
+    if isinstance(result, FactorValidationDefinition):
+        adapter = native_validator(result.compute_validation_audit, factor_name=result.factor_name,
+                                   factor_columns=result.factor_columns,
+                                   validation_input_columns=result.validation_input_columns,
+                                   compute_validation_audits=result.compute_validation_audits)
+        result = call_validator(adapter, kwargs)
+    path = Path(result) if result is not None else None
+    if path is not None and path.is_file() and path.name in {"audit.csv", "audit_sample.csv"}:
+        return path
+    return _find_artifact(kwargs["output_dir"], ("audit_sample.csv", "audit.csv"))
+
+
+def _daily_full_audit(validator, kwargs, dates):
+    """Verify liquidation decisions one date at a time, never sharding the cross-section."""
+    root = kwargs["output_dir"]
+    storage = kwargs["storage"]
+    frames = []
+    for day in dates:
+        destination = root / day
+        destination.mkdir(parents=True)
+        scan = storage.partition_scan_sql(storage.factor_name, begin=day, end=day)
+        codes = tuple(str(row[0]) for row in storage.execute(f"SELECT DISTINCT code FROM {scan} ORDER BY code").fetchall())
+        path = _validator_audit(validator, {**kwargs, "begin": day, "end": day, "codes": codes,
+                                           "max_sample_codes": len(codes), "full_cross_section": True,
+                                           "output_dir": destination})
+        if path is None:
+            raise ValueError(f"independent validation returned no audit for {day}")
+        frame = pd.read_csv(path, dtype={"date": str, "code": str})
+        parsed = pd.to_datetime(frame.date, errors="coerce").dt.date
+        frame = frame.loc[parsed.isna() | parsed.eq(pd.Timestamp(day).date())].copy()
+        columns = kwargs["factor_columns"]
+        for column in columns:
+            expected = _value_column(frame, factor_name=kwargs["factor_name"], factor_column=column,
+                                     kind="expected", allow_generic=len(columns) == 1)
+            if expected is None:
+                raise ValueError(f"missing independent expected column for {column} on {day}")
+            frame[f"expected_{column}"] = pd.to_numeric(frame[expected], errors="raise")
+        frames.append(frame)
+    path = root / "audit_sample.csv"
+    pd.concat(frames, ignore_index=True).to_csv(path, index=False)
+    return path
 
 
 def _find_artifact(root: Path, names: Sequence[str]) -> Path | None:
@@ -975,11 +1080,8 @@ def _value_column(
     # ``<column>_expected`` spellings.  Accept the latter while normalizing
     # into the canonical audit schema; otherwise a valid custom audit becomes
     # an all-null generic column and is reported as a false coverage failure.
-    inferred = [
-        column for column in frame.columns if str(column).startswith(f"{kind}_")
-    ]
     candidates = [f"{kind}_{factor_column}", f"{factor_column}_{kind}"]
-    if allow_generic or len(inferred) == 1:
+    if allow_generic:
         candidates.extend((f"{kind}_{factor_name}", kind))
     if kind == "expected":
         candidates.append(factor_column)
@@ -1017,27 +1119,6 @@ def _summary_row_for_column(
     }
 
 
-def _evaluation_record(value: Any) -> dict[str, Any]:
-    """Keep the evaluator's canonical sections while refreshing validation."""
-    if not isinstance(value, Mapping):
-        return {}
-    return {
-        key: value[key]
-        for key in (
-            "status",
-            "begin",
-            "requested_end",
-            "completed_at",
-            "stale_reason",
-            "parameters",
-            "resources",
-            "files",
-            "source_manifests",
-        )
-        if key in value
-    }
-
-
 def _write_canonical_validation(
     *,
     storage: FactorStorage,
@@ -1059,11 +1140,13 @@ def _write_canonical_validation(
     sample_dates: Sequence[str] | None = None,
     validator_error: str | None = None,
     persist: bool = True,
+    committed_manifest: Mapping[str, Any] | None = None,
+    controls: Mapping[str, tuple[str, str]] | None = None,
 ) -> tuple[list[Path], list[str], list[dict[str, Any]]]:
     report_columns: list[dict[str, Any]] = []
     try:
         raw_audit = (
-            pd.read_csv(raw_audit_path)
+            pd.read_csv(raw_audit_path, dtype={"code": str})
             if raw_audit_path is not None and raw_audit_path.is_file()
             else pd.DataFrame()
         )
@@ -1120,29 +1203,21 @@ def _write_canonical_validation(
     stored["date"] = pd.to_datetime(stored["date"], errors="coerce").dt.date
     stored["code"] = stored["code"].astype(str)
 
-    factor_range = storage.factor_date_range()
-    # The validator narrows the factor scope to the bounded audit sample, but
-    # evaluation needs a fingerprint for the complete requested materialized
-    # interval.  Read the physical partition names directly so a five-day
-    # independent audit does not make a full-history validation look stale.
-    manifest_dates = _partition_dates(
-        storage.factor_root,
-        "1900-01-01",
-        requested_end or end,
-    )
-    manifest_through = (
-        manifest_dates[-1]
-        if manifest_dates
-        else (factor_range[1] if factor_range else (requested_end or end))
-    )
-    source_manifest = dataset_manifest(
-        storage.factor_data_root,
-        storage.factor_name,
-        through=manifest_through,
-    )
+    if committed_manifest is None:
+        factor_range = storage.factor_date_range()
+        manifest_dates = _partition_dates(storage.factor_root, "1900-01-01", requested_end or end)
+        manifest_through = manifest_dates[-1] if manifest_dates else (
+            factor_range[1] if factor_range else (requested_end or end)
+        )
+        source_manifest = dataset_manifest(storage.factor_data_root, storage.factor_name, through=manifest_through)
+    else:
+        source_manifest = {
+            "through": committed_manifest["end"],
+            "maximum_date": committed_manifest["end"],
+            "sha256": committed_manifest["sha256"],
+        }
     outputs: list[Path] = []
     failures: list[str] = []
-    evaluation_manifest_cache: dict[str, dict[str, Any]] = {}
     single_column = len(factor_columns) == 1
     metadata_columns = {
         column
@@ -1211,6 +1286,12 @@ def _write_canonical_validation(
             for value in str(central_summary.get("failure_reasons") or "").split(",")
             if value
         ]
+        if controls and factor_column in controls:
+            day, code = controls[factor_column]
+            control = audit.loc[audit.date.eq(pd.Timestamp(day).date()) & audit.code.eq(code)]
+            if not (control.sample_key.eq("both") & np.isfinite(control.expected_value)
+                    & np.isfinite(control.stored_value)).any():
+                reasons.append("sample_insufficient")
         for condition, reason in (
             (expected_col is None, "column_mapping"),
             (invalid_date_rows > 0, "invalid_date"),
@@ -1251,84 +1332,48 @@ def _write_canonical_validation(
             project_root=project_root,
         )
         payload = read_config(destination / "config.json")
-        evaluation = _evaluation_record(payload.get("evaluation"))
-        previous_factor = payload.get("factor")
-        evaluation_definition_changed = bool(evaluation) and (
-            not isinstance(previous_factor, Mapping)
-            or previous_factor.get("fingerprint") != fingerprint
-            or evaluation.get("stale_reason") == "calculation_fingerprint_changed"
-        )
-        evaluation_source_changed = False
-        if evaluation:
-            source_manifests = evaluation.get("source_manifests")
-            stored_evaluation_manifest = (
-                source_manifests.get("factor")
-                if isinstance(source_manifests, Mapping)
-                else None
-            )
-            through = (
-                stored_evaluation_manifest.get("through")
-                if isinstance(stored_evaluation_manifest, Mapping)
-                else None
-            )
-            if isinstance(through, str):
-                if through not in evaluation_manifest_cache:
-                    evaluation_manifest_cache[through] = dataset_manifest(
-                        storage.factor_data_root,
-                        storage.factor_name,
-                        through=through,
-                    )
-                evaluation_source_changed = not manifests_match(
-                    stored_evaluation_manifest,
-                    evaluation_manifest_cache[through],
-                )
-            else:
-                evaluation_source_changed = True
-        if evaluation and (
-            evaluation_definition_changed or evaluation_source_changed or status != "pass"
-        ):
-            stale_evaluation = dict(evaluation)
-            stale_evaluation["status"] = "stale"
-            stale_evaluation["stale_reason"] = (
-                "calculation_fingerprint_changed"
-                if evaluation_definition_changed
-                else "validation_failed"
-                if status != "pass"
-                else "historical_factor_source_changed"
-            )
-            evaluation = stale_evaluation
-        payload = {
-            "factor": {
-                "name": factor_name,
-                "column": factor_column,
-                "fingerprint": fingerprint,
-                **(
-                    {"dataset": storage.factor_name}
-                    if storage.factor_name != factor_name
-                    else {}
-                ),
-            },
-            "validation": {
-                "status": status,
-                "begin": requested_begin or begin,
-                "end": requested_end or end,
-                "tolerance": tolerance,
-                "relative_tolerance": relative_tolerance,
-                "data": manifest_reference(source_manifest),
-                "completed_at": pd.Timestamp.now(tz="UTC").isoformat(),
-            },
-            **({"evaluation": evaluation} if evaluation else {}),
+        factor = {
+            "name": factor_name,
+            "column": factor_column,
+        }
+        alternate = storage.factor_name if storage.factor_name != factor_name else None
+        validation = {
+            "status": status,
+            "begin": requested_begin or begin,
+            "end": requested_end or end,
+            "tolerance": tolerance,
+            "relative_tolerance": relative_tolerance,
+            "data": manifest_reference(source_manifest),
+            "completed_at": pd.Timestamp.now(tz="UTC").isoformat(),
         }
         if reasons or validator_error:
-            payload["validation"]["error"] = validator_error or ",".join(
-                dict.fromkeys(reasons)
-            )
+            validation["error"] = validator_error or ",".join(dict.fromkeys(reasons))
+        if not payload.get("files") and not payload.get("evaluation"):
+            payload = {"factor": factor}
+            if alternate is not None:
+                payload["input"] = alternate
+        else:
+            previous = payload.get("factor", {})
+            if (any(previous.get(key) != value for key, value in factor.items())
+                    or payload.get("input", previous.get("dataset")) != alternate):
+                raise ValueError(f"existing evaluation identifies another factor: {destination}")
+        snapshot = {"fingerprint": fingerprint, **manifest_reference(source_manifest)}
+        payload["validation"] = snapshot if status == "pass" else "fail"
+        payload.pop("validation_control", None)
+        if status != "pass" and committed_manifest is not None:
+            # A later retry can acquire its first all-NULL day. Keep the last
+            # passing key before replacing the audit, never a failed value.
+            control = (controls or {}).get(factor_column) or _prior_validation_control(
+                destination, storage, fingerprint, requested_begin or begin)
+            if control:
+                day, code = control
+                payload["validation_control"] = {"date": day, "code": code, "fingerprint": fingerprint}
         report_columns.append(
             {
                 "factor_column": factor_column,
                 "watermark": source_manifest["maximum_date"],
                 "validation": {
-                    **payload["validation"],
+                    **validation,
                     "sample_begin": begin,
                     "sample_end": end,
                     "metrics": central_summary,
@@ -1338,10 +1383,9 @@ def _write_canonical_validation(
         if persist:
             staging = stage_column_directory(destination)
             try:
-                for filename in ("ic.csv", "returns.csv", "correlation.csv"):
+                for filename in ("ic.csv", "returns.csv", "correlation.csv", "evaluation_progress.json"):
                     copy_if_present(destination / filename, staging / filename)
-                if evaluation.get("status") == "complete":
-                    copy_if_present(destination / "overview.png", staging / "overview.png")
+                copy_if_present(destination / "overview.png", staging / "overview.png")
                 audit.to_csv(staging / "audit.csv", index=False)
                 write_config(staging / "config.json", payload)
                 replace_column_directory(staging, destination)
@@ -1382,6 +1426,8 @@ def run_validation(
     readme_path: str | Path | None = None,
     update_readme: bool = True,
     persist: bool = True,
+    daily_update: bool = False,
+    retry_failed_range: bool = False,
 ) -> Path:
     """Run a native validator and normalize its output into canonical artifacts."""
 
@@ -1476,15 +1522,24 @@ def run_validation(
             "define_factor_validator or a callable custom validator: "
             f"{package.module_path.as_posix()}"
         )
-    identity = require_identity(
-        resolve_factor_data_root(project_root=root, artifacts_root=artifacts_root) / (storage_factor_name or factor_name),
-        fingerprint=factor_definition_fingerprint(package),
-        columns=(factor_column,)
-        if factor_column is not None
-        else resolve_factor_columns(module),
+    factor_root = resolve_factor_data_root(project_root=root, artifacts_root=artifacts_root) / (
+        storage_factor_name or factor_name
     )
+    fingerprint = factor_definition_fingerprint(package)
+    columns = (factor_column,) if factor_column is not None else resolve_factor_columns(module)
+    if daily_update:
+        identity = read_identity(factor_root)
+        if (identity.get("fingerprint") != fingerprint
+                or not set(columns).issubset(identity.get("columns", ()))):
+            raise ValueError(f"committed factor identity does not match the package: {factor_root}")
+    else:
+        identity = require_identity(factor_root, fingerprint=fingerprint, columns=columns)
     if identity.get("factor_name") != factor_name:
         raise ValueError("factor identity does not match the requested package")
+    committed_manifest = identity.get("manifest") if daily_update else None
+    if daily_update and (not committed_manifest or not committed_manifest.get("sha256")
+                         or committed_manifest.get("end") != end):
+        raise ValueError("daily validation must end at the latest committed factor partition")
     storage = FactorStorage(
         data_root=resolved_data_root,
         project_root=root,
@@ -1524,6 +1579,13 @@ def run_validation(
                 dates=sample_dates,
             )
         )
+        controls = {}
+        if daily_update:
+            sample_dates, controls = _daily_null_sample(
+                storage, columns, begin, end, canonical_root / factor_name, fingerprint, sample_dates,
+                retry=retry_failed_range,
+            )
+        full_cross_section = bool(controls) or retry_failed_range
         audit_begin = sample_dates[0] if sample_dates else begin
         audit_end = sample_dates[-1] if sample_dates else end
         storage.set_validation_factor_scope(audit_begin, audit_end)
@@ -1534,7 +1596,6 @@ def run_validation(
         unknown = sorted(set(selected_columns) - set(available_columns))
         if unknown:
             raise ValueError(f"unknown factor columns: {', '.join(unknown)}")
-        result: Any = None
         validation_kwargs = {
             "storage": storage,
             "source_table": getattr(module, "VALIDATION_SOURCE_TABLE", "quotes_day"),
@@ -1562,26 +1623,11 @@ def run_validation(
             "project_root": root,
         }
         try:
-            result = call_validator(validator, validation_kwargs)
-            if isinstance(result, FactorValidationDefinition):
-                validator = native_validator(
-                    result.compute_validation_audit,
-                    factor_name=result.factor_name,
-                    factor_columns=result.factor_columns,
-                    validation_input_columns=result.validation_input_columns,
-                    compute_validation_audits=result.compute_validation_audits,
-                )
-                result = call_validator(validator, validation_kwargs)
-        except Exception as exc:  # noqa: BLE001 - preserve any audit emitted before failure.
+            raw_audit_path = (_daily_full_audit(validator, validation_kwargs, sample_dates)
+                              if full_cross_section else _validator_audit(validator, validation_kwargs))
+        except Exception as exc:  # noqa: BLE001 - preserve the failure in the canonical result.
             validation_error = exc
-        result_path = Path(result) if result is not None else None
-        raw_audit_path = (
-            result_path
-            if result_path is not None
-            and result_path.is_file()
-            and result_path.name in {"audit.csv", "audit_sample.csv"}
-            else _find_artifact(package.dist_dir, ("audit_sample.csv", "audit.csv"))
-        )
+            raw_audit_path = _find_artifact(package.dist_dir, ("audit_sample.csv", "audit.csv"))
         raw_summary_path = _find_artifact(
             package.dist_dir,
             ("validation_summary.csv",),
@@ -1595,7 +1641,7 @@ def run_validation(
             raw_summary_path=raw_summary_path,
             begin=audit_begin,
             end=audit_end,
-            codes=effective_codes,
+            codes=() if full_cross_section else (effective_codes or ()),
             tolerance=tolerance,
             relative_tolerance=relative_tolerance,
             output_root=canonical_root,
@@ -1605,6 +1651,8 @@ def run_validation(
             requested_end=end,
             sample_dates=sample_dates,
             persist=persist,
+            committed_manifest=committed_manifest,
+            controls=controls,
             validator_error=(
                 f"{type(validation_error).__name__}: {validation_error}"
                 if validation_error is not None
@@ -1785,7 +1833,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Update machine validation state without modifying the README.",
     )
+    p.add_argument("--daily-update", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--retry-failed-range", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    if a.retry_failed_range and not a.daily_update:
+        p.error("--retry-failed-range requires --daily-update")
+    if a.daily_update and (a.sample or not a.no_readme_update):
+        p.error("--daily-update requires committed data and --no-readme-update")
     a.factor_name = FactorStorage.identifier(a.factor_name)
     codes = (
         tuple(x.strip() for x in a.codes.split(",") if x.strip()) if a.codes else None
@@ -1822,6 +1876,8 @@ def main(argv: list[str] | None = None) -> int:
             readme_path=a.readme_path,
             update_readme=not a.no_readme_update,
             persist=not a.sample,
+            daily_update=a.daily_update,
+            retry_failed_range=a.retry_failed_range,
         )
     except Exception as exc:
         if not a.no_readme_update and not isinstance(exc, AssertionError):

@@ -10,24 +10,15 @@ def add_arguments(parser: ArgumentParser) -> None:
 
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--task", action="append", choices=("ic", "portfolio", "correlation"))
-    mode = parser.add_mutually_exclusive_group()
 
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "--all-alpha",
-        action="store_true",
-        help="Evaluate every non-Barra alpha factor.",
-    )
-    source.add_argument("--factor-package", action="append", default=[])
+    source.add_argument("--factor-package", action="append", metavar="NAME",
+                        help="Evaluate one package using its same-name factor_data directory.")
+    source.add_argument("--target", choices=("active",), help="Evaluate the active registry selection.")
     source.add_argument("--factor-data", metavar="DIRECTORY", help="Read scores from this Hive Parquet directory.")
-    mode.add_argument(
-        "--refresh",
-        action="store_true",
-        help="Refresh existing canonical evaluation artifacts for one factor.",
-    )
+
     parser.add_argument("--data-root")
     parser.add_argument("--factor-zoo-root")
-    parser.add_argument("--storage-factor-name")
     parser.add_argument("--factor-column", action="append", default=None)
     parser.add_argument("--begin", default=None)
     parser.add_argument("--train-end", default=None)
@@ -79,11 +70,7 @@ def add_arguments(parser: ArgumentParser) -> None:
             "The default of 1 bounds memory per logical column."
         ),
     )
-    mode.add_argument(
-        "--rebuild",
-        action="store_true",
-        help="Rebuild canonical evaluation artifacts from the requested begin date.",
-    )
+
     parser.add_argument("--operation", action="append", choices=("evaluate", "check", "plot", "readme"),
         help="Select pipeline operations; default: evaluate. Repeat to combine operations.")
 
@@ -121,7 +108,8 @@ def main():
     add_arguments(parser)
     args = parser.parse_args()
     root = Path(args.project_root).resolve()
-    _apply_settings(args, EvaluationSettings.from_project_root(root))
+    settings = EvaluationSettings.from_project_root(root)
+    _apply_settings(args, settings)
     try:
         return run(args, project_root=root)
     except (OSError, ValueError) as error:

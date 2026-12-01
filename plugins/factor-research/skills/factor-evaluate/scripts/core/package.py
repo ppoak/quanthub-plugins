@@ -1,15 +1,13 @@
 """Factor-package orchestration: discovery, validation gate, then generic evaluation."""
 from dataclasses import replace
 from .engine import EvaluationConfig, EvaluationSettings, run_evaluation
-from .shared import (Path, Sequence, Any, Mapping, FactorPath, resolve_factor_package,
-    load_module_from_path, select_factor_columns, resolve_output_root, read_config)
-from factor_protocol import resolve_data_root, resolve_factor_data_root
-from factor_protocol.fingerprint import factor_definition_fingerprint
-from factor_protocol.identity import require_identity
+from .shared import (Path, Sequence, Any, FactorPath, resolve_factor_package,
+    load_module_from_path, select_factor_columns, resolve_output_root)
+from factor_protocol import FactorStorage, resolve_data_root
 from factor_protocol.protocol import resolve_factor_columns
 from factor_protocol.registry import load_core_factor_references
 from .validation import require_validation
-from .validation import check_package_evaluation as check_evaluation_config
+from .check import check_evaluation_config
 
 DEFAULT_REFERENCE_FACTOR = "barra_cne5_styles"
 
@@ -55,13 +53,21 @@ def run_package_evaluation(cfg):
         factor_module=cfg.factor_module, factor_zoo_root=cfg.factor_zoo_root)
     module = load_module_from_path(package.module_path, project_root=root, factor_name=cfg.factor_name)
     columns = select_factor_columns(module, cfg.factor_columns)
-    identity = require_identity(resolve_factor_data_root(project_root=root) / source,
-        fingerprint=factor_definition_fingerprint(package), columns=columns)
-    if identity.get("factor_name") != cfg.factor_name:
-        raise ValueError("factor identity does not match the package")
-    require_validation(cfg, columns, identity["fingerprint"])
-    references = _resolve_reference_factors(cfg.reference_factors, project_root=root,
-        factor_zoo_root=cfg.factor_zoo_root)
+    with FactorStorage(source, project_root=root, data_root=cfg.data_root,
+                       threads=cfg.threads, memory_limit=cfg.memory_limit) as storage:
+        market = storage.partition_dates("quotes_day", end=cfg.end)
+        if not market:
+            raise ValueError(f"no market dates available: {storage.table_root('quotes_day')}")
+        factors = storage.partition_dates(source, end=market[-1])
+        if not factors:
+            raise ValueError(f"factor data is unavailable: {storage.factor_root}")
+        end = factors[-1]
+    output = resolve_output_root(cfg.output_dir, project_root=root) / cfg.factor_name
+    for column in columns:
+        require_validation(output / column, end=end)
+    references = cfg.reference_factors if cfg.daily_update else _resolve_reference_factors(
+        cfg.reference_factors, project_root=root, factor_zoo_root=cfg.factor_zoo_root
+    )
     return run_evaluation(replace(cfg, factor_columns=columns, reference_factors=references))
 
 
@@ -76,10 +82,9 @@ def refresh_evaluations(
     threads: int = 2,
     memory_limit: str | None = "4GB",
     temp_directory: str | Path = ".tmp/factor_evaluation",
-    end: str | None = None,
     settings: EvaluationSettings | None = None,
 ) -> list[Path]:
-    """Refresh a complete package, initializing missing evaluation records."""
+    """Resume a complete package with its saved evaluation parameters."""
 
     root = Path(project_root)
     settings = settings or EvaluationSettings.from_project_root(root)
@@ -90,7 +95,6 @@ def refresh_evaluations(
     )
     factor_source = storage_factor_name or factor_name
     destination = resolve_output_root(output_root, project_root=root) / factor_name
-    manifest_cache: dict[tuple[str, str], dict[str, Any]] = {}
     groups: dict[tuple[Any, ...], list[str]] = {}
     package = resolve_factor_package(
         factor_name,
@@ -103,57 +107,18 @@ def refresh_evaluations(
         factor_name=factor_name,
     )
     factor_columns = select_factor_columns(module, None)
-    identity = require_identity(
-        resolve_factor_data_root(project_root=root) / factor_source,
-        fingerprint=factor_definition_fingerprint(package),
-        columns=factor_columns,
-    )
-    if identity.get("factor_name") != factor_name:
-        raise ValueError("factor identity does not match the requested package")
     for column in factor_columns:
         column_dir = destination / column
-        config = read_config(column_dir / "config.json")
-        factor = config.get("factor")
-        if isinstance(factor, Mapping) and (
-            factor.get("name") != factor_name
-            or factor.get("column") != column
-            or factor.get("dataset", factor_name) != factor_source
-        ):
-            raise ValueError(
-                f"evaluation config identifies another factor output: {column_dir}"
-            )
-        if isinstance(factor, Mapping) and (
-            not factor.get("fingerprint")
-            or factor.get("fingerprint") != identity["fingerprint"]
-        ):
-            raise ValueError(
-                f"validation calculation fingerprint is missing or stale: {column_dir}; "
-                "run validate again"
-            )
-        evaluation = config.get("evaluation")
-        evaluation = evaluation if isinstance(evaluation, Mapping) else {}
-        if end is not None:
-            try:
-                check_evaluation_config(
-                    column_dir,
-                    factor_name=factor_name,
-                    factor_source=factor_source,
-                    data_root=resolved_data_root,
-                    project_root=root,
-                    end=end,
-                    manifest_cache=manifest_cache,
-                )
-            except (OSError, ValueError):
-                pass
-            else:
-                continue
-        parameters = evaluation.get("parameters")
-        parameters = parameters if isinstance(parameters, Mapping) else {}
+        config = check_evaluation_config(
+            column_dir, project_root=root, factor_name=factor_name,
+            factor_source=factor_source, require_current=True,
+        )
+        parameters = config["parameters"]
         references = tuple(
             str(value) for value in parameters.get("reference_factors", ())
         )
         key = (
-            evaluation.get("begin", settings.begin),
+            parameters.get("begin", settings.begin),
             str(parameters.get("train_end", settings.train_end)),
             str(parameters.get("validation_end", settings.validation_end)),
             int(parameters.get("horizon_days", settings.horizon_days)),
@@ -201,9 +166,8 @@ def refresh_evaluations(
                 rolling_mean_days=rolling_mean_days,
                 neutralization_industry_level=industry_level,
                 reference_factors=tuple(references),
-                end=end,
                 factor_columns=tuple(columns),
-                data_root=data_root,
+                data_root=resolved_data_root,
                 output_dir=output_root,
                 factor_zoo_root=factor_zoo_root,
                 threads=threads,
@@ -213,6 +177,7 @@ def refresh_evaluations(
                 date_batch_days=settings.refresh_date_batch_days,
                 project_root=root,
                 settings=settings,
+                daily_update=True,
             )
         )
         results.append(result)
