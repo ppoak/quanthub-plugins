@@ -67,7 +67,7 @@ uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data a
 ## 注意事项
 
 - 日期须满足 `begin <= train_end < validation_end < end`。训练定向和验证选参只使用各自区间内发出信号、且在截止日前已退出的收益。组合跨区间连续运行。
-- 独立评估的信号日受因子数据覆盖范围限制。显式指定 `--end` 时，退出日可以使用该日期前已入库的行情，包括因子最后一日之后的行情。
+- `--end` 是可使用的最后行情日，省略时使用行情尾日。超过行情尾日会报错并列出最大日期。若执行滞后和持有期使部分调仓尚不能结算，程序会提示实际可结算的最后调仓日。因子停止出分后，IC 和相关性不补值，已有组合仍按 `hold` 或 `liquidate` 规则结算。
 - 直接评分的结果保存到 `<output-dir>/<column>/`，默认目录为 `$ARTIFACTS/factor_evaluation`。因子包默认保存到 `$ARTIFACTS/factor_zoo/<name>/<column>/`。完整评估一起提交三份 CSV 和配置。单项任务可补齐同一数据和参数下的结果，不能覆盖因子包默认目录里的完整结果。文件说明见[评估产物](references/evaluation-artifacts.md)。
 - Evaluate 只负责完整评估。指定 `--begin` 或 `--end` 时，对该区间按当前参数重新生成结果；未指定时使用当前可用数据全量评估。生产增量更新由 Factor Update 负责，不在 Evaluate 中提供续算或重建模式。
 - 直接评分不能使用 `readme`。是否采用或发布因子由用户判断。

@@ -84,21 +84,23 @@ class _EvaluationEngine(
         if self.factor_range is None:
             raise ValueError(f"factor data is unavailable: {self.factor_source}")
         self.begin = cfg.begin or self.factor_range[0]
-        requested_end = cfg.end or self.factor_range[1]
-        signal_target = min(requested_end, self.factor_range[1])
-        if self.begin > signal_target:
-            raise ValueError("evaluation begin must not be later than end")
         self.quote_dates = _partition_dates(self.data_root / "quotes_day")
+        if not self.quote_dates:
+            raise ValueError("no market dates available in quotes_day")
+        requested_end = cfg.end or self.quote_dates[-1]
+        if requested_end > self.quote_dates[-1]:
+            raise ValueError(f"requested end {requested_end} exceeds latest market date {self.quote_dates[-1]}")
+        # Rebalance slots exist on the market calendar even after scores stop.
+        # IC and correlations still require actual matching factor rows.
         self.signal_dates = [
             value
             for value in self.quote_dates
-            if self.begin <= value <= signal_target
+            if self.begin <= value <= requested_end
         ]
         if not self.signal_dates:
             raise ValueError("evaluation range contains no trading dates")
-        self.signal_end = self.signal_dates[-1]
-        if cfg.daily_update and self.signal_end != self.factor_range[1]:
-            raise ValueError("daily evaluation requires the latest committed factor date")
+        self.exit_end = self.signal_dates[-1]
+        self.signal_end = min(self.exit_end, self.factor_range[1])
         if not self.begin <= self.cfg.train_end < self.cfg.validation_end < self.signal_end:
             raise ValueError(
                 "evaluation dates must satisfy "
@@ -108,15 +110,10 @@ class _EvaluationEngine(
             value: index for index, value in enumerate(self.quote_dates)
         }
         self._anchor_signal_index = self._calendar_index[self.signal_dates[0]]
-        self.exit_end = (
-            self.signal_end if cfg.daily_update
-            else max(value for value in self.quote_dates if value <= requested_end)
-        )
         last_mature_index = self._calendar_index[self.exit_end] - cfg.horizon_days - cfg.execution_lag_days
-        self.mature_end = (
-            min(self.signal_end, self.quote_dates[last_mature_index])
-            if last_mature_index >= 0 else ""
-        )
+        if last_mature_index < 0 or self.quote_dates[last_mature_index] < max(self.begin, self.factor_range[0]):
+            raise ValueError(f"no mature evaluation dates through {self.exit_end} after execution lag and holding period")
+        self.mature_end = self.quote_dates[last_mature_index]
         if requested_end > self.mature_end:
             print(
                 "warning: requested evaluation end "

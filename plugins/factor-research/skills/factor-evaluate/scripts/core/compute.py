@@ -219,8 +219,8 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         factor_begin = max(self._factor_context_begin(begin), self.factor_range[0])
         source = self.storage.partition_scan_sql(
             self.factor_source,
-            begin=factor_begin,
-            end=end,
+            begin=min(factor_begin, self.factor_range[1]),
+            end=min(end, self.factor_range[1]),
         )
         available = {
             row[0]

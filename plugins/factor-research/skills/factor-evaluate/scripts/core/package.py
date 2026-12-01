@@ -53,14 +53,11 @@ def run_package_evaluation(cfg):
         factor_module=cfg.factor_module, factor_zoo_root=cfg.factor_zoo_root)
     module = load_module_from_path(package.module_path, project_root=root, factor_name=cfg.factor_name)
     columns = select_factor_columns(module, cfg.factor_columns)
-    end = cfg.end
-    if not cfg.daily_update or end is None:
-        factor_root = resolve_factor_data_root(project_root=root) / source
-        end = max((path.name[5:] for path in factor_root.glob("date=????-??-??")
-                   if path.is_dir() and (cfg.end is None or path.name[5:] <= cfg.end)),
-                  default=None)
-        if end is None:
-            raise ValueError(f"factor data is unavailable: {factor_root}")
+    factor_root = resolve_factor_data_root(project_root=root) / source
+    end = max((path.name[5:] for path in factor_root.glob("date=????-??-??")
+               if path.is_dir() and (cfg.end is None or path.name[5:] <= cfg.end)), default=None)
+    if end is None:
+        raise ValueError(f"factor data is unavailable: {factor_root}")
     output = resolve_output_root(cfg.output_dir, project_root=root) / cfg.factor_name
     for column in columns:
         require_validation(output / column, end=end)
