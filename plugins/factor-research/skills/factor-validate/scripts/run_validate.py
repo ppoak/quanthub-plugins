@@ -1264,7 +1264,7 @@ def _write_canonical_validation(
         if persist:
             staging = stage_column_directory(destination)
             try:
-                for filename in ("ic.csv", "returns.csv", "correlation.csv"):
+                for filename in ("ic.csv", "returns.csv", "correlation.csv", "evaluation_progress.json"):
                     copy_if_present(destination / filename, staging / filename)
                 copy_if_present(destination / "overview.png", staging / "overview.png")
                 audit.to_csv(staging / "audit.csv", index=False)

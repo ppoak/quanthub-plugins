@@ -1,7 +1,7 @@
 """Evaluate factor packages or explicit factor data through one configurable pipeline."""
 from argparse import ArgumentParser, Namespace
 from pathlib import Path
-from core.shared import EvaluationSettings, MISSING_SIGNAL_POLICIES
+from core.shared import EvaluationSettings
 from core.evaluation import run
 
 
@@ -28,8 +28,6 @@ def add_arguments(parser: ArgumentParser) -> None:
     parser.add_argument("--train-end", default=None)
     parser.add_argument("--validation-end", default=None)
     parser.add_argument("--direction", type=str.lower, choices=("positive", "negative", "auto"), default=None)
-    parser.add_argument("--missing-signal", choices=MISSING_SIGNAL_POLICIES,
-        help="Hold or liquidate at a scheduled rebalance without a valid score (default: hold).")
     parser.add_argument("--end", default=None)
     parser.add_argument("--horizon-days", type=int, default=None)
     parser.add_argument("--execution-lag-days", type=int, default=None)
@@ -84,7 +82,6 @@ def add_arguments(parser: ArgumentParser) -> None:
 def _apply_settings(args: Namespace, settings: EvaluationSettings) -> None:
     defaults = {
         "direction": settings.direction,
-        "missing_signal": settings.missing_signal,
         "begin": settings.begin,
         "train_end": settings.train_end,
         "validation_end": settings.validation_end,

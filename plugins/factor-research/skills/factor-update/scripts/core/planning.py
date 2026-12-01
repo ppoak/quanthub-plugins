@@ -210,28 +210,48 @@ def _validation_artifact_state(
     return state, details
 
 
+def _evaluate_module(name: str):
+    path = Path(__file__).resolve().parents[3] / f"factor-evaluate/scripts/core/{name}.py"
+    spec = importlib.util.spec_from_file_location(f"factor_evaluate_{name}", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load evaluation module: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _evaluation_artifact_state(
     *, project_root: Path, output_root: str | Path, factor_name: str,
     factor_columns: Sequence[str], storage_factor_name: str | None = None,
+    storage: FactorStorage | None = None,
 ) -> tuple[str, tuple[str, ...]] | None:
-    """Use the same read-only bundle verifier as incremental evaluation."""
+    """Verify the bundle; when factor calculation is idle, also plan settlement."""
     root = resolve_output_root(output_root, project_root=project_root) / factor_name
-    checker_path = Path(__file__).resolve().parents[3] / "factor-evaluate/scripts/core/check.py"
-    spec = importlib.util.spec_from_file_location("factor_metric_check", checker_path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"cannot load evaluation verifier: {checker_path}")
-    checker = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(checker)
+    checker = _evaluate_module("check")
+    coverage_type = _evaluate_module("coverage").EvaluationCoverage if storage is not None else None
+    windows = {}
+    pending: list[str] = []
     problems: list[str] = []
     for column in factor_columns:
         try:
-            checker.check_evaluation_config(root / column, project_root=project_root,
-                                            factor_name=factor_name, factor_source=storage_factor_name or factor_name)
+            directory = root / column
+            config = checker.check_evaluation_config(directory, project_root=project_root, factor_name=factor_name,
+                                                     factor_source=storage_factor_name or factor_name, require_current=True)
+            if coverage_type is not None:
+                params = config["parameters"]
+                key = (params["begin"], None, params["execution_lag_days"], params["horizon_days"])
+                if key not in windows:
+                    windows[key] = coverage_type(storage, *key)
+                progress = checker.read_progress(directory, config)
+                for metric, filename in checker.EVALUATION_FILES.items():
+                    day = windows[key].next_date(progress[filename], metric, params["reference_factors"])
+                    if day:
+                        pending.append(f"{column}:{metric} from {day}")
         except (OSError, ValueError) as exc:
             problems.append(f"{column}: {exc}; run Factor Evaluate")
-    if not problems:
-        return None
-    return "evaluation_stale", tuple(problems)
+    if problems:
+        return "evaluation_stale", tuple(problems)
+    return ("planned", tuple(pending)) if pending else None
 
 
 def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
@@ -272,7 +292,7 @@ def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
                                     message="factor data identity is missing or changed; run factor-calculate full-history workflow")
             pending = [day for day in dates if day > before_end]
             if not pending:
-                return _plan_refresh(cfg, end=end, before_end=before_end, columns=columns)
+                return _plan_refresh(cfg, storage=storage, end=end, before_end=output[-1], columns=columns)
             begin = pending[0]
         else:
             if cfg.bootstrap_begin is None:
@@ -298,14 +318,14 @@ def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
         storage.close()
 
 
-def _plan_refresh(cfg: UpdateConfig, *, end: str, before_end: str,
+def _plan_refresh(cfg: UpdateConfig, *, storage: FactorStorage, end: str, before_end: str,
                   columns: tuple[str, ...]) -> UpdatePlan | UpdateResult:
     project_root = Path(cfg.project_root or Path.cwd())
     validation_state = _validation_artifact_state(project_root=project_root, output_root=cfg.factor_output_root,
                                       factor_name=cfg.factor_name, factor_columns=columns,
                                       source_end=before_end, storage_factor_name=cfg.storage_factor_name)
     evaluation_state = _evaluation_artifact_state(project_root=project_root, output_root=cfg.factor_output_root,
-                                                  factor_name=cfg.factor_name, factor_columns=columns,
+                                                  factor_name=cfg.factor_name, factor_columns=columns, storage=storage,
                                                   storage_factor_name=cfg.storage_factor_name)
     state = validation_state or evaluation_state
     status = state[0] if state else "up_to_date"
@@ -313,8 +333,9 @@ def _plan_refresh(cfg: UpdateConfig, *, end: str, before_end: str,
     if state is None and _refresh_failure_marker(project_root, cfg.factor_name).exists():
         status = "evaluation_stale"
     blocked = ((validation_state is not None and not cfg.refresh_validation)
+               or (status in {"planned", "evaluation_stale"} and not cfg.refresh_evaluation)
                or (evaluation_state is not None and not cfg.refresh_evaluation))
-    if cfg.dry_run or blocked or not (state or cfg.refresh_evaluation):
+    if cfg.dry_run or blocked or status == "up_to_date":
         return UpdateResult(cfg.factor_name, status, begin=before_end, end=end, before_end=before_end,
                             after_end=before_end, message="; ".join(details))
     return UpdatePlan(cfg.factor_name, before_end, end, before_end, False, validation_state is not None)

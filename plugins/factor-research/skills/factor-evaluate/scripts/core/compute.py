@@ -758,7 +758,7 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
             self._create_position_tables()
             self._insert_returns(
                 block_begin, block_end,
-                signal_dates="SELECT DISTINCT factor_column, date FROM _factor_long WHERE variant = 'raw'",
+                signal_dates="SELECT DISTINCT factor_column, variant, date FROM _factor_long",
             )
         if "correlation" in self.tasks and self._block_has_metric("correlation", columns, block_end):
             self._insert_correlations(block_begin, block_end)

@@ -14,8 +14,8 @@ EVALUATION_FILES = {
     "returns": "returns.csv",
     "correlation": "correlation.csv",
 }
-PORTFOLIO_ACCOUNTING = "continuous_v2"
-MISSING_SIGNAL_POLICIES = ("hold", "liquidate")
+PORTFOLIO_ACCOUNTING = "computed_signal_v3"
+PROGRESS_FILE = "evaluation_progress.json"
 PARAMETERS = {
     "begin", "train_end", "validation_end", "horizon_days", "execution_lag_days",
     "price_col", "quantiles", "top_percentile", "rolling_mean_days", "industry_level",
@@ -72,6 +72,19 @@ def evaluation_files_match(output_dir: Path, evaluation: Mapping[str, Any]) -> b
         return False
 
 
+def progress_digest(directory: Path) -> str:
+    with (directory / PROGRESS_FILE).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def read_progress(directory: Path, config: Mapping[str, Any]) -> dict:
+    progress = read_config(directory / PROGRESS_FILE)
+    if (not progress or set(progress) != set(config.get("files", {}))
+            or progress_digest(directory) != config.get("progress_sha256")):
+        raise ValueError(f"evaluation progress changed or is missing: {directory}; rebuild evaluation")
+    return progress
+
+
 def check_evaluation_config(
     column_dir: Path,
     *,
@@ -79,6 +92,7 @@ def check_evaluation_config(
     project_root: str | Path,
     factor_source: str | None = None,
     factor_data: str | Path | None = None,
+    require_current: bool = False,
 ) -> dict[str, Any]:
     """Require a consistent, complete metric bundle."""
     raw = read_config(column_dir / "config.json")
@@ -105,9 +119,16 @@ def check_evaluation_config(
     parameters = config.get("parameters")
     if not isinstance(parameters, Mapping) or set(parameters) - {"portfolio_accounting", "missing_signal"} != PARAMETERS:
         raise ValueError(f"evaluation parameters are missing: {column_dir}")
-    if parameters.get("portfolio_accounting") not in {None, "continuous", PORTFOLIO_ACCOUNTING}:
+    accounting = parameters.get("portfolio_accounting")
+    if require_current and accounting != PORTFOLIO_ACCOUNTING:
+        raise ValueError(f"portfolio accounting changed: {column_dir}; rebuild evaluation")
+    if accounting not in {None, "continuous", "continuous_v2", PORTFOLIO_ACCOUNTING}:
         raise ValueError(f"unknown portfolio accounting: {column_dir}")
-    if parameters.get("missing_signal", "hold") not in MISSING_SIGNAL_POLICIES:
+    if accounting == PORTFOLIO_ACCOUNTING:
+        if "missing_signal" in parameters:
+            raise ValueError(f"unexpected legacy missing signal policy: {column_dir}")
+        read_progress(column_dir, config)
+    elif parameters.get("missing_signal", "hold") not in ("hold", "liquidate"):
         raise ValueError(f"invalid missing signal policy: {column_dir}")
     if parameters["direction"] not in {"positive", "negative", "auto"}:
         raise ValueError(f"invalid evaluation direction: {column_dir}")

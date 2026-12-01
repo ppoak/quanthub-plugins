@@ -29,7 +29,6 @@ def main() -> int:
     parser.add_argument("--threads", type=int, required=True)
     parser.add_argument("--memory-limit", required=True)
     parser.add_argument("--temp-directory", required=True)
-    parser.add_argument("--end", required=True)
     args = parser.parse_args()
 
     root = Path(args.project_root).resolve()
@@ -44,12 +43,7 @@ def main() -> int:
         threads=args.threads,
         memory_limit=args.memory_limit,
         temp_directory=args.temp_directory,
-        end=args.end,
         settings=settings,
-        # The update path is the only caller of the incremental engine.  The
-        # empty mapping means "inherit the saved configuration" without
-        # accepting parameter overrides from the public update CLI.
-        daily_parameters={},
     )
     return 0
 

@@ -13,13 +13,12 @@
 | `FACTOR_EVALUATE_DIRECTION` | `auto` | `positive` 取高分，`negative` 取低分；`auto` 根据训练期原始 IC 定方向，缺失时报错。 |
 | `FACTOR_EVALUATE_BEGIN` | `2014-01-01` | 评估起始日期。 |
 | `FACTOR_EVALUATE_TRAIN_END` | `2022-12-31` | 训练期结束日期。 |
-| `FACTOR_EVALUATE_VALIDATION_END` | `2024-12-31` | 验证期结束日期；测试期从下一交易日起至评估结束日期。评估结束日期默认取因子最新物化日期，可由 `--end` 指定。 |
+| `FACTOR_EVALUATE_VALIDATION_END` | `2024-12-31` | 验证期结束日期；测试期从下一交易日起至评估结束日期。`--end` 可指定请求的行情截止日，默认取最后可用行情日。 |
 | `FACTOR_EVALUATE_HORIZON_DAYS` | `5` | 未来收益周期，单位为交易日。 |
 | `FACTOR_EVALUATE_EXECUTION_LAG_DAYS` | `1` | 信号到执行的滞后交易日数。 |
 | `FACTOR_EVALUATE_PRICE_COL` | `close_post` | 收益计算使用的价格列。 |
 | `FACTOR_EVALUATE_QUANTILES` | `10` | 分层组合数量，至少为 2。 |
 | `FACTOR_EVALUATE_TOP_PERCENTILE` | `1.0` | Top/Bottom 组合的百分位范围，取值为 `(0, 50]`。 |
-| `FACTOR_EVALUATE_MISSING_SIGNAL` | `hold` | 缺少有效调仓信号时保留持仓。可选 `liquidate` 在计划调仓日清仓。 |
 | `FACTOR_EVALUATE_ROLLING_MEAN_DAYS` | `20` | `rolling_mean` 使用的滚动交易日窗口，包含当日。 |
 | `FACTOR_EVALUATE_NEUTRALIZATION_INDUSTRY_LEVEL` | `first_industry_code` | 中性化使用的行业层级，可选 `first_industry_code`、`second_industry_code` 或 `third_industry_code`。 |
 

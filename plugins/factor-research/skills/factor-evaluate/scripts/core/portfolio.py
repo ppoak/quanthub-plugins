@@ -99,16 +99,7 @@ class _PortfolioMixin:
         first_seq = self._calendar_index[block_begin] + 1
         last_seq = self._calendar_index[block_end] + 1
         horizon = self.cfg.horizon_days
-        liquidation = (
-            f"""
-            NOT has_target AND NOT EXISTS (
-                SELECT 1 FROM ({signal_dates}) valid
-                WHERE valid.factor_column = slots.factor_column AND valid.date = slots.date
-            )
-            """
-            if self.cfg.missing_signal == "liquidate"
-            else "FALSE"
-        )
+
         self.storage.execute(
             f"""
             CREATE TEMP TABLE _portfolio_gap_events AS
@@ -132,9 +123,14 @@ class _PortfolioMixin:
             slots AS (
                 SELECT dates.*, calendar.date
                 FROM dates JOIN _evaluation_calendar calendar USING (calendar_seq)
+                WHERE calendar.factor_computed
             ),
             actions AS (
-                SELECT slots.*, {liquidation} AS requests_liquidation
+                SELECT slots.*, NOT has_target AND NOT EXISTS (
+                    SELECT 1 FROM ({signal_dates}) valid
+                    WHERE valid.factor_column = slots.factor_column AND valid.date = slots.date
+                      AND valid.variant = slots.variant
+                ) AS requests_liquidation
                 FROM slots
             ),
             exits AS (
@@ -144,12 +140,16 @@ class _PortfolioMixin:
                 FROM actions
             ),
             held AS (
-                SELECT *, liquidation_seq IS NULL OR calendar_seq <= liquidation_seq AS invested
+                SELECT *, liquidation_seq IS NULL OR calendar_seq <= liquidation_seq AS invested,
+                       COALESCE(LAG(calendar_seq) OVER (
+                           PARTITION BY factor_column, variant, portfolio_id, layer, portfolio_kind, target_seq
+                           ORDER BY calendar_seq
+                       ), target_seq) + {horizon} AS last_mark_seq
                 FROM exits
             )
             SELECT factor_column, variant, portfolio_id, layer, portfolio_kind,
                    date, calendar_seq, has_target, requests_liquidation AS sell,
-                   invested, previous_date, target_seq,
+                   invested, previous_date, target_seq, last_mark_seq,
                    invested AND (calendar_seq > target_seq + {horizon}
                        OR (NOT has_target AND NOT requests_liquidation)) AS needs_mark
             FROM held
@@ -175,7 +175,7 @@ class _PortfolioMixin:
                 """
                 CREATE TEMP TABLE _portfolio_gap_marks AS
                 SELECT factor_column, variant, portfolio_id, layer, portfolio_kind, date, code,
-                       0.0::DOUBLE AS start_value, 0.0::DOUBLE AS end_value
+                       0.0::DOUBLE AS prior_value, 0.0::DOUBLE AS start_value, 0.0::DOUBLE AS end_value
                 FROM _portfolio_positions WHERE FALSE
                 """
             )
@@ -198,7 +198,7 @@ class _PortfolioMixin:
                        events.portfolio_kind, events.date, events.sell, previous.code,
                        previous.target_weight * (1.0 + previous.gross_security_return)
                            AS anchor_value,
-                       anchor.date AS anchor_date, entry.date AS entry_date,
+                       anchor.date AS anchor_date, prior.date AS prior_date, entry.date AS entry_date,
                        CASE WHEN NOT events.has_target AND NOT events.sell
                             THEN finish.date ELSE entry.date END AS finish_date
                 FROM _portfolio_gap_events events
@@ -210,6 +210,7 @@ class _PortfolioMixin:
                  AND previous.portfolio_kind = events.portfolio_kind
                  AND previous.date = events.previous_date
                 JOIN _evaluation_calendar anchor ON anchor.calendar_seq = events.target_seq + {lag + horizon}
+                JOIN _evaluation_calendar prior ON prior.calendar_seq = events.last_mark_seq + {lag}
                 JOIN _evaluation_calendar entry ON entry.calendar_seq = events.calendar_seq + {lag}
                 JOIN _evaluation_calendar finish ON finish.calendar_seq = events.calendar_seq + {lag + horizon}
                 WHERE events.needs_mark
@@ -223,12 +224,14 @@ class _PortfolioMixin:
             )
             SELECT marks.factor_column, marks.variant, marks.portfolio_id, marks.layer,
                    marks.portfolio_kind, marks.date, marks.code,
+                   marks.anchor_value * prior_quote.price / anchor.price AS prior_value,
                    CASE WHEN marks.sell AND start_quote.date <> marks.entry_date
                         THEN error('Missing liquidation price for ' || marks.code || ' on ' || marks.entry_date)
                         ELSE marks.anchor_value * start_quote.price / anchor.price END AS start_value,
                    marks.anchor_value * finish_quote.price / anchor.price AS end_value
             FROM marks
             JOIN prices anchor ON anchor.date = marks.anchor_date AND anchor.code = marks.code
+            ASOF JOIN prices prior_quote ON marks.code = prior_quote.code AND marks.prior_date >= prior_quote.date
             ASOF JOIN prices start_quote ON marks.code = start_quote.code AND marks.entry_date >= start_quote.date
             ASOF JOIN prices finish_quote ON marks.code = finish_quote.code AND marks.finish_date >= finish_quote.date
             """
@@ -340,10 +343,19 @@ class _PortfolioMixin:
                 )
                 GROUP BY ALL
             ),
+            gap_growth AS (
+                SELECT factor_column, date, variant, portfolio_id, layer, portfolio_kind,
+                       SUM(start_value) / SUM(prior_value) AS growth
+                FROM _portfolio_gap_marks
+                GROUP BY ALL
+            ),
             target_metrics AS (
                 SELECT
                     target.factor_column, target.date, target.variant, target.portfolio_id,
-                    target.layer, target.portfolio_kind, target.gross_return, target.holdings,
+                    target.layer, target.portfolio_kind,
+                    CASE WHEN carry.growth IS NULL THEN target.gross_return
+                         ELSE carry.growth * (1.0 + target.gross_return) - 1.0 END AS gross_return,
+                    target.holdings,
                     target.holdings AS observations,
                     CASE
                         WHEN target.previous_seq IS NULL OR gap.invested IS FALSE THEN 1.0
@@ -354,8 +366,11 @@ class _PortfolioMixin:
                                 2.0 - 2.0 * COALESCE(overlap.common_weight, 0.0)
                             )
                         )
-                    END AS turnover
+                    END AS turnover, COALESCE(carry.growth, 1.0) AS fee_base
                 FROM targets target
+                LEFT JOIN gap_growth carry USING (
+                    factor_column, date, variant, portfolio_id, layer, portfolio_kind
+                )
                 LEFT JOIN overlap USING (
                     factor_column, date, variant, portfolio_id, layer,
                     portfolio_kind
@@ -368,7 +383,7 @@ class _PortfolioMixin:
                 SELECT * FROM target_metrics
                 UNION ALL
                 SELECT factor_column, date, variant, portfolio_id, layer, portfolio_kind,
-                       SUM(end_value) / SUM(start_value) - 1.0, COUNT(*), 0, 0.0
+                       SUM(end_value) / SUM(prior_value) - 1.0, COUNT(*), 0, 0.0, 1.0
                 FROM _portfolio_gap_marks
                 JOIN _portfolio_gap_events USING (
                     factor_column, date, variant, portfolio_id, layer, portfolio_kind
@@ -377,8 +392,11 @@ class _PortfolioMixin:
                 GROUP BY factor_column, date, variant, portfolio_id, layer, portfolio_kind
                 UNION ALL
                 SELECT factor_column, date, variant, portfolio_id, layer, portfolio_kind,
-                       0.0, 0, 0, 1.0
+                       COALESCE(carry.growth - 1.0, 0.0), 0, 0, 1.0, COALESCE(carry.growth, 1.0)
                 FROM _portfolio_gap_events
+                LEFT JOIN gap_growth carry USING (
+                    factor_column, date, variant, portfolio_id, layer, portfolio_kind
+                )
                 WHERE sell
             ),
             layer_metrics AS (
@@ -404,19 +422,19 @@ class _PortfolioMixin:
                 CAST(layer_metrics.layer AS INTEGER),
                 layer_metrics.gross_return,
                 layer_metrics.gross_return
-                    - layer_metrics.turnover * {TRANSACTION_COST:.12g},
+                    - layer_metrics.fee_base * layer_metrics.turnover * {TRANSACTION_COST:.12g},
                 layer_metrics.turnover,
                 layer_metrics.holdings,
                 layer_metrics.observations,
                 top_high_metrics.gross_return,
                 top_high_metrics.gross_return
-                    - top_high_metrics.turnover * {TRANSACTION_COST:.12g},
+                    - top_high_metrics.fee_base * top_high_metrics.turnover * {TRANSACTION_COST:.12g},
                 top_high_metrics.turnover,
                 top_high_metrics.holdings,
                 top_high_metrics.observations,
                 top_low_metrics.gross_return,
                 top_low_metrics.gross_return
-                    - top_low_metrics.turnover * {TRANSACTION_COST:.12g},
+                    - top_low_metrics.fee_base * top_low_metrics.turnover * {TRANSACTION_COST:.12g},
                 top_low_metrics.turnover,
                 top_low_metrics.holdings,
                 top_low_metrics.observations

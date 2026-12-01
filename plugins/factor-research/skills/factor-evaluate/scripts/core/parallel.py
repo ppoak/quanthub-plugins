@@ -185,8 +185,7 @@ def _prepare_candidate_panel(
         storage.execute(
             f"""
             COPY (
-                SELECT DISTINCT factor_column, date FROM {engine._factor_variants_relation}
-                WHERE variant = 'raw'
+                SELECT DISTINCT factor_column, variant, date FROM {engine._factor_variants_relation}
             ) TO {signal_dates} (FORMAT PARQUET)
             """
         )

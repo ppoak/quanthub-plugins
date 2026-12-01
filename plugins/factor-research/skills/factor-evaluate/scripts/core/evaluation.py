@@ -61,7 +61,6 @@ def _config_from_args(
         storage_factor_name=args.storage_factor_name,
         factor_data=args.factor_data,
         direction=args.direction,
-        missing_signal=args.missing_signal,
         begin=args.begin,
         train_end=args.train_end,
         validation_end=args.validation_end,

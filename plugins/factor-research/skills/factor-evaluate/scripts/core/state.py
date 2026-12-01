@@ -8,6 +8,7 @@ from .check import (
     PORTFOLIO_ACCOUNTING,
     check_evaluation_config,
     evaluation_config,
+    read_progress,
 )
 
 from .shared import (
@@ -67,7 +68,6 @@ class _EvaluationStateMixin:
         return {
             "begin": self.begin,
             "portfolio_accounting": PORTFOLIO_ACCOUNTING,
-            "missing_signal": self.cfg.missing_signal,
             "horizon_days": self.cfg.horizon_days,
             "execution_lag_days": self.cfg.execution_lag_days,
             "price_col": self.cfg.price_col,
@@ -118,54 +118,32 @@ class _EvaluationStateMixin:
         destination = state.output_dir
         config = check_evaluation_config(
             destination, factor_name=self.cfg.factor_name, factor_source=self.cfg.storage_factor_name,
-            factor_data=self.cfg.factor_data, project_root=self.project_root,
+            factor_data=self.cfg.factor_data, project_root=self.project_root, require_current=True,
         )
-        if config["parameters"].get("portfolio_accounting") != PORTFOLIO_ACCOUNTING:
-            raise ValueError(f"portfolio accounting changed: {destination}; rebuild evaluation")
         if config["parameters"] != self._semantic_parameters():
             raise ValueError(f"evaluation parameters changed: {destination}; rebuild evaluation")
         if len(self._stored_selection_rows(state)) != len(EVALUATION_VARIANTS):
             raise ValueError(f"existing selection cannot be recovered: {destination}")
 
-        cutoffs = {}
-        for metric, filename in EVALUATION_FILES.items():
-            if metric == "correlation" and not self.reference_factors:
-                cutoffs[metric] = "9999-12-31"
-                continue
-            path = destination / filename
-            date = self._last_date(path)
-            if date is None:
-                raise ValueError(f"existing result has no valid cutoff: {path}")
-            if date > self.mature_end:
-                raise ValueError(f"existing result date {date} is ahead of the evaluable range: {path}")
-            cutoffs[metric] = self._next_signal_date(date) or "9999-12-31"
+        previous = read_progress(destination, config)
+        cutoffs = {metric: self.coverage.next_date(previous[filename], metric, self.reference_factors) or "9999-12-31"
+                   for metric, filename in EVALUATION_FILES.items()}
         return _ColumnState(state.factor_column, destination, config, cutoffs, True)
-
-    def _last_date(self, path: Path) -> str | None:
-        row = self.storage.execute(
-            "SELECT MAX(CAST(date AS DATE)) FROM read_csv_auto(?, header=TRUE)",
-            [path.as_posix()],
-        ).fetchone()
-        return row[0].isoformat() if row and row[0] is not None else None
-
-    def _next_signal_date(self, value: str) -> str | None:
-        for day in self.signal_dates:
-            if day > value:
-                return day
-        return None
 
     def _create_calendar(self) -> None:
         self.storage.execute(
             """
             CREATE TEMP TABLE _evaluation_calendar (
                 date DATE NOT NULL,
-                calendar_seq BIGINT NOT NULL
+                calendar_seq BIGINT NOT NULL,
+                factor_computed BOOLEAN NOT NULL
             )
             """
         )
+        computed = set(self.signal_dates)
         self.storage.executemany(
-            "INSERT INTO _evaluation_calendar VALUES (?, ?)",
-            [(date, index + 1) for index, date in enumerate(self.quote_dates)],
+            "INSERT INTO _evaluation_calendar VALUES (?, ?, ?)",
+            [(day, index + 1, day in computed) for index, day in enumerate(self.quote_dates)],
         )
         self.storage.execute(
             """

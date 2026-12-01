@@ -71,7 +71,7 @@ def refresh_outputs(cfg: UpdateConfig, plan: UpdatePlan) -> tuple[list[str], boo
         messages.append("validation=skipped_no_updated_output")
     if cfg.refresh_evaluation and not failed:
         try:
-            refresh_evaluation(cfg, end=min(plan.end, dates[-1]))
+            refresh_evaluation(cfg)
             messages.append("evaluation_refresh=completed")
         except Exception as exc:
             failed = True
@@ -108,7 +108,7 @@ def run_update(cfg: UpdateConfig) -> UpdateResult:
             source_begin = calculate(cfg, plan)
         messages, failed = refresh_outputs(cfg, plan)
         dates = _partition_dates(resolve_factor_data_root(project_root=root) / (cfg.storage_factor_name or cfg.factor_name))
-        return UpdateResult(cfg.factor_name, "failed" if failed else "updated" if plan.calculate else "up_to_date",
+        return UpdateResult(cfg.factor_name, "failed" if failed else "updated",
                             begin=plan.begin, end=plan.end, before_end=plan.before_end,
                             after_end=dates[-1] if dates else None, source_begin=source_begin,
                             compute_batch_days=cfg.compute_batch_days if plan.calculate else None,
@@ -170,7 +170,7 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
                 if result.status not in {"updated", "up_to_date", "planned"}:
                     failed = True
                     continue
-                if not args.dry_run:
+                if not args.dry_run and result.status == "updated" and result.compute_batch_days is not None:
                     save_update_report(project_root=root, data_root=data_root, factor_zoo_root=zoo,
                                        factor_name=name, status=result.status, run_started_at=started_at,
                                        threads=cfg.threads, memory_limit=cfg.memory_limit,

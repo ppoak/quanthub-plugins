@@ -162,7 +162,7 @@ def refresh_validation(
     return (output_root / factor_name).as_posix()
 
 
-def refresh_evaluation(cfg: UpdateConfig, *, end: str) -> None:
+def refresh_evaluation(cfg: UpdateConfig) -> None:
     root = Path(cfg.project_root)
     temp = (_project_path(cfg.temp_directory, project_root=root) / "evaluation"
             if cfg.temp_directory is not None
@@ -170,7 +170,7 @@ def refresh_evaluation(cfg: UpdateConfig, *, end: str) -> None:
     arguments = ["--factor-package", cfg.factor_name, "--project-root", root.as_posix(),
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
                  "--output-dir", cfg.factor_output_root, "--threads", str(cfg.threads),
-                 "--memory-limit", cfg.memory_limit, "--temp-directory", temp.as_posix(), "--end", end]
+                 "--memory-limit", cfg.memory_limit, "--temp-directory", temp.as_posix()]
     if cfg.storage_factor_name:
         arguments.extend(("--storage-factor-name", cfg.storage_factor_name))
     try:

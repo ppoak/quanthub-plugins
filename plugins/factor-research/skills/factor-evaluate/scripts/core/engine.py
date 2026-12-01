@@ -6,6 +6,7 @@ from dataclasses import replace
 from time import monotonic
 
 
+from .coverage import EvaluationCoverage
 from .compute import _EvaluationComputeMixin
 from factor_protocol import resolve_data_root, resolve_factor_data_root
 from .results import _EvaluationResultsMixin
@@ -31,7 +32,6 @@ from .shared import (
     Sequence,
     _chunks,
     _ColumnState,
-    _partition_dates,
     read_config,
     print_progress,
     replace_column_directory,
@@ -80,47 +80,21 @@ class _EvaluationEngine(
         )
         if cfg.factor_name is not None:
             self.output_root = self.output_root / cfg.factor_name
-        self.factor_range = storage.factor_date_range()
-        if self.factor_range is None:
-            raise ValueError(f"factor data is unavailable: {self.factor_source}")
-        self.begin = cfg.begin or self.factor_range[0]
-        self.quote_dates = _partition_dates(self.data_root / "quotes_day")
-        if not self.quote_dates:
-            raise ValueError("no market dates available in quotes_day")
-        requested_end = cfg.end or self.quote_dates[-1]
-        if requested_end > self.quote_dates[-1]:
-            raise ValueError(f"requested end {requested_end} exceeds latest market date {self.quote_dates[-1]}")
-        # Rebalance slots exist on the market calendar even after scores stop.
-        # IC and correlations still require actual matching factor rows.
-        self.signal_dates = [
-            value
-            for value in self.quote_dates
-            if self.begin <= value <= requested_end
-        ]
-        if not self.signal_dates:
-            raise ValueError("evaluation range contains no trading dates")
-        self.exit_end = self.signal_dates[-1]
-        self.signal_end = min(self.exit_end, self.factor_range[1])
-        if not self.begin <= self.cfg.train_end < self.cfg.validation_end < self.signal_end:
-            raise ValueError(
-                "evaluation dates must satisfy "
-                "begin <= train_end < validation_end < last trading date"
-            )
-        self._calendar_index = {
-            value: index for index, value in enumerate(self.quote_dates)
-        }
-        self._anchor_signal_index = self._calendar_index[self.signal_dates[0]]
-        last_mature_index = self._calendar_index[self.exit_end] - cfg.horizon_days - cfg.execution_lag_days
-        if last_mature_index < 0 or self.quote_dates[last_mature_index] < max(self.begin, self.factor_range[0]):
-            raise ValueError(f"no mature evaluation dates through {self.exit_end} after execution lag and holding period")
-        self.mature_end = self.quote_dates[last_mature_index]
-        if requested_end > self.mature_end:
-            print(
-                "warning: requested evaluation end "
-                f"{requested_end} exceeds the latest fully evaluable end {self.mature_end}; "
-                f"evaluation end has been adjusted to {self.mature_end}",
-                flush=True,
-            )
+        self.coverage = EvaluationCoverage(storage, cfg.begin, cfg.end, cfg.execution_lag_days, cfg.horizon_days)
+        self.factor_range = self.coverage.factor_range
+        self.begin = self.coverage.begin
+        self.quote_dates = self.coverage.quotes
+        self.signal_dates = self.coverage.signals
+        self.mature_end = self.coverage.decision_end
+        if not self.begin <= cfg.train_end < cfg.validation_end < self.signal_dates[-1]:
+            raise ValueError("evaluation dates must satisfy begin <= train_end < validation_end < last signal date")
+        self._calendar_index = {value: index for index, value in enumerate(self.quote_dates)}
+        self._anchor_signal_index = next(i for i, day in enumerate(self.quote_dates) if day >= self.begin)
+        if self.coverage.requested > self.mature_end:
+            print(f"warning: requested evaluation end {self.coverage.requested}; "
+                  f"market data through {self.coverage.market_end}, "
+                  f"latest fully settled trading date {self.coverage.settled_end}; "
+                  f"evaluation end adjusted to last computed and settled signal {self.mature_end}", flush=True)
         self._states: tuple[_ColumnState, ...] = ()
         self.column_batch_size = self.settings.default_column_batch_size
         self.date_batch_days = self.settings.default_date_batch_days

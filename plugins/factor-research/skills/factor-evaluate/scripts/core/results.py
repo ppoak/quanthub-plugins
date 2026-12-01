@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .check import PROGRESS_FILE, progress_digest, read_progress
 from .selection import read_selection_rows, selection_query
 from .shared import (
     EVALUATION_COLUMNS,
@@ -268,14 +269,17 @@ class _EvaluationResultsMixin:
             parameters = self._semantic_parameters()
             previous_files = state.config.get("files", {})
 
-            compatible = (state.config.get("factor") == factor
-                          and state.config.get("parameters") == parameters
-                          and state.config.get("input") == self.input)
             selected = {"returns" if task == "portfolio" else task for task in self.tasks}
+            retained = {metric for metric, filename in EVALUATION_FILES.items()
+                        if metric not in selected and (filename in previous_files or (state.output_dir / filename).exists())}
+            if retained and (state.config.get("factor") != factor or state.config.get("input") != self.input):
+                raise ValueError(f"existing metrics identify another input: {state.output_dir}")
+            previous_progress = read_progress(state.output_dir, state.config) if retained else {}
+            progress = {}
             if state.output_dir.exists():
                 for path in state.output_dir.iterdir():
                     if path.is_file() and path.name not in {
-                        *EVALUATION_FILES.values(), "config.json", "overview.png",
+                        *EVALUATION_FILES.values(), "config.json", "overview.png", PROGRESS_FILE,
                     }:
                         shutil.copy2(path, staging / path.name)
             for metric, filename in EVALUATION_FILES.items():
@@ -285,23 +289,31 @@ class _EvaluationResultsMixin:
                         shutil.copy2(previous, staging / filename)
                     else:
                         self._copy_query_to_csv(self._metric_query(state, metric), staging / filename)
-                elif compatible and filename in previous_files and (
-                    (self.cfg.end is not None and state.config.get("requested_end") == self.cfg.end)
-                    or self._last_date(previous) == self.mature_end
-                    or (metric == "correlation" and not self.reference_factors)
-                ):
+                elif metric in retained:
+                    # Only parameters used by the retained metric can invalidate it.
+                    ignored = {"reference_factors"} if metric != "correlation" else set()
+                    if metric != "returns":
+                        ignored.update(("direction", "quantiles", "top_percentile", "train_end", "validation_end"))
+                    saved = state.config.get("parameters", {})
+                    if (any(saved.get(key) != value for key, value in parameters.items() if key not in ignored)
+                            or previous_progress.get(filename) != self.coverage.metric(metric, self.reference_factors)):
+                        raise ValueError(f"incompatible existing metric: {previous}; run all tasks or use another output directory")
                     shutil.copy2(previous, staging / filename)
+                else:
+                    continue
+                progress[filename] = self.coverage.metric(metric, self.reference_factors)
             files = evaluation_files(staging)
             for metric, filename in EVALUATION_FILES.items():
                 if metric not in selected and filename in files and files[filename] != previous_files[filename]:
                     raise ValueError(f"existing metric changed: {state.output_dir / filename}")
+            write_config(staging / PROGRESS_FILE, progress)
             write_config(staging / "config.json", {
+                "progress_sha256": progress_digest(staging),
                 "factor": factor,
                 "parameters": parameters,
                 "files": files,
                 "completed_at": datetime.now(timezone.utc).isoformat(),
                 **({"input": self.input} if self.input is not None else {}),
-                **({"requested_end": self.cfg.end} if len(files) != len(EVALUATION_FILES) and self.cfg.end else {}),
             })
             return staging
         except Exception:

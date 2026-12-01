@@ -1,13 +1,13 @@
 """Factor-package orchestration: discovery, validation gate, then generic evaluation."""
 from dataclasses import replace
 from .engine import EvaluationConfig, EvaluationSettings, run_evaluation
-from .shared import (Path, Sequence, Any, Mapping, FactorPath, resolve_factor_package,
-    load_module_from_path, select_factor_columns, resolve_output_root, read_config)
-from factor_protocol import resolve_data_root, resolve_factor_data_root
+from .shared import (Path, Sequence, Any, FactorPath, resolve_factor_package,
+    load_module_from_path, select_factor_columns, resolve_output_root)
+from factor_protocol import FactorStorage, resolve_data_root
 from factor_protocol.protocol import resolve_factor_columns
 from factor_protocol.registry import load_core_factor_references
 from .validation import require_validation
-from .check import evaluation_config
+from .check import check_evaluation_config
 
 DEFAULT_REFERENCE_FACTOR = "barra_cne5_styles"
 
@@ -53,11 +53,15 @@ def run_package_evaluation(cfg):
         factor_module=cfg.factor_module, factor_zoo_root=cfg.factor_zoo_root)
     module = load_module_from_path(package.module_path, project_root=root, factor_name=cfg.factor_name)
     columns = select_factor_columns(module, cfg.factor_columns)
-    factor_root = resolve_factor_data_root(project_root=root) / source
-    end = max((path.name[5:] for path in factor_root.glob("date=????-??-??")
-               if path.is_dir() and (cfg.end is None or path.name[5:] <= cfg.end)), default=None)
-    if end is None:
-        raise ValueError(f"factor data is unavailable: {factor_root}")
+    with FactorStorage(source, project_root=root, data_root=cfg.data_root,
+                       threads=cfg.threads, memory_limit=cfg.memory_limit) as storage:
+        market = storage.partition_dates("quotes_day", end=cfg.end)
+        if not market:
+            raise ValueError(f"no market dates available: {storage.table_root('quotes_day')}")
+        factors = storage.partition_dates(source, end=market[-1])
+        if not factors:
+            raise ValueError(f"factor data is unavailable: {storage.factor_root}")
+        end = factors[-1]
     output = resolve_output_root(cfg.output_dir, project_root=root) / cfg.factor_name
     for column in columns:
         require_validation(output / column, end=end)
@@ -78,15 +82,10 @@ def refresh_evaluations(
     threads: int = 2,
     memory_limit: str | None = "4GB",
     temp_directory: str | Path = ".tmp/factor_evaluation",
-    end: str | None = None,
     settings: EvaluationSettings | None = None,
-    daily_parameters: Mapping[str, Any] | None = None,
-    rebuild_parameters: Mapping[str, Any] | None = None,
-    rebuild: bool = False,
 ) -> list[Path]:
-    """Refresh a complete package, initializing missing evaluation records."""
+    """Resume a complete package with its saved evaluation parameters."""
 
-    daily_update = daily_parameters is not None
     root = Path(project_root)
     settings = settings or EvaluationSettings.from_project_root(root)
     settings.validate()
@@ -110,26 +109,11 @@ def refresh_evaluations(
     factor_columns = select_factor_columns(module, None)
     for column in factor_columns:
         column_dir = destination / column
-        config = evaluation_config(read_config(column_dir / "config.json"))
-        factor = config.get("factor")
-        if isinstance(factor, Mapping) and (
-            factor.get("name") != factor_name
-            or factor.get("column") != column
-            or config.get("input") != (factor_source if factor_source != factor_name else None)
-        ):
-            raise ValueError(
-                f"evaluation config identifies another factor output: {column_dir}"
-            )
-        parameters = dict(config.get("parameters") or {})
-        if rebuild and rebuild_parameters:
-            if "missing_signal" in rebuild_parameters:
-                parameters["missing_signal"] = rebuild_parameters["missing_signal"]
-        if daily_update:
-            if not config.get("files"):
-                raise ValueError(f"daily update requires complete evaluation results: {column_dir}; run Evaluate")
-            for key, value in daily_parameters.items():
-                if parameters.get(key) != value:
-                    raise ValueError(f"daily update cannot change evaluation parameter {key}: {column_dir}")
+        config = check_evaluation_config(
+            column_dir, project_root=root, factor_name=factor_name,
+            factor_source=factor_source, require_current=True,
+        )
+        parameters = config["parameters"]
         references = tuple(
             str(value) for value in parameters.get("reference_factors", ())
         )
@@ -148,7 +132,6 @@ def refresh_evaluations(
             ),
             references,
             str(parameters.get("direction", "auto")),
-            str(parameters.get("missing_signal", settings.missing_signal)),
         )
         groups.setdefault(key, []).append(column)
     results: list[Path] = []
@@ -166,14 +149,12 @@ def refresh_evaluations(
             industry_level,
             references,
             direction,
-            missing_signal,
         ) = key
         result = run_package_evaluation(
             EvaluationConfig(
                 factor_name=factor_name,
                 storage_factor_name=storage_factor_name,
                 direction=direction,
-                missing_signal=missing_signal,
                 begin=str(begin),
                 train_end=train_end,
                 validation_end=validation_end,
@@ -185,7 +166,6 @@ def refresh_evaluations(
                 rolling_mean_days=rolling_mean_days,
                 neutralization_industry_level=industry_level,
                 reference_factors=tuple(references),
-                end=end,
                 factor_columns=tuple(columns),
                 data_root=resolved_data_root,
                 output_dir=output_root,
@@ -197,8 +177,7 @@ def refresh_evaluations(
                 date_batch_days=settings.refresh_date_batch_days,
                 project_root=root,
                 settings=settings,
-                daily_update=daily_update,
-                rebuild=rebuild,
+                daily_update=True,
             )
         )
         results.append(result)
