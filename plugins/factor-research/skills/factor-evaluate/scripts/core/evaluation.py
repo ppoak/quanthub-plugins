@@ -24,7 +24,7 @@ from factor_protocol.loader import (
     resolve_factor_package,
     select_factor_columns,
 )
-from factor_protocol.registry import list_active_factor_names
+from factor_protocol.registry import active_factor_columns_by_name
 from .readme import IncompleteEvaluationArtifacts, update_factor_readme
 
 
@@ -58,7 +58,6 @@ def _config_from_args(
     return EvaluationConfig(
         factor_name=factor_name,
         tasks=tuple(dict.fromkeys(args.task or ("ic", "portfolio", "correlation"))),
-        storage_factor_name=args.storage_factor_name,
         factor_data=args.factor_data,
         direction=args.direction,
         begin=args.begin,
@@ -93,56 +92,31 @@ def _config_from_args(
     )
 
 
-def _factor_names(args: Namespace, *, project_root: Path) -> list[str | None]:
+def _selected_columns(args: Namespace, *, project_root: Path) -> dict[str | None, tuple[str, ...]]:
     if args.factor_data:
-        return [None]
-    if args.all_alpha:
-        if args.storage_factor_name:
-            raise ValueError("--storage-factor-name requires one factor package")
-        if args.factor_name or args.factor_column:
-            raise ValueError(
-                "--all-alpha cannot be combined with individual inputs or --factor-column"
-            )
-        return [
-            name
-            for name in list_active_factor_names(
-                project_root=project_root,
-                factor_zoo_root=args.factor_zoo_root,
-            )
-            if not name.startswith("barra_cne5_")
-        ]
-    if len(args.factor_name) != 1:
-        raise ValueError("select exactly one factor package or data input")
-    return [args.factor_name[0]]
+        if not args.factor_column:
+            raise ValueError("--factor-data requires explicit --factor-column")
+        return {None: tuple(args.factor_column)}
+    if args.target == "active":
+        if args.factor_column:
+            raise ValueError("--target active selects registry columns; use --factor-package with --factor-column")
+        active = active_factor_columns_by_name(project_root=project_root, factor_zoo_root=args.factor_zoo_root)
+        if not active:
+            raise ValueError("factor registry active is missing or empty")
+        return {**active}
+    if len(args.factor_package) != 1:
+        raise ValueError("--factor-package selects exactly one package")
+    name = args.factor_package[0]
+    return {name: _package_columns(name, factor_zoo_root=args.factor_zoo_root, project_root=project_root,
+                                   requested=args.factor_column)}
 
 
-def _factor_columns(
-    args: Namespace,
-    *,
-    factor_name: str | None,
-    project_root: Path,
-) -> tuple[str, ...]:
-    if args.factor_data:
-        return tuple(args.factor_column)
-    package = resolve_factor_package(
-        factor_name,
-        project_root=project_root,
-        factor_zoo_root=args.factor_zoo_root,
-    )
-    module = load_module_from_path(
-        package.module_path,
-        project_root=project_root,
-        factor_name=factor_name,
-    )
-    requested = tuple(args.factor_column) if args.factor_column else None
-    return select_factor_columns(module, requested)
-
-
-def _declared_factor_columns(
+def _package_columns(
     factor_name: str,
     *,
     factor_zoo_root: str | Path,
     project_root: Path,
+    requested: Sequence[str] | None = None,
 ) -> tuple[str, ...]:
     package = resolve_factor_package(
         factor_name,
@@ -154,7 +128,7 @@ def _declared_factor_columns(
         project_root=project_root,
         factor_name=factor_name,
     )
-    return select_factor_columns(module, None)
+    return select_factor_columns(module, requested)
 
 
 def _write_factor_readmes(
@@ -169,7 +143,7 @@ def _write_factor_readmes(
         factor_zoo_root=args.factor_zoo_root,
     )
     for factor_name in factor_names:
-        columns = _declared_factor_columns(
+        columns = _package_columns(
             factor_name,
             factor_zoo_root=args.factor_zoo_root,
             project_root=project_root,
@@ -214,19 +188,13 @@ def _write_factor_readmes(
 def _evaluation_tasks(
     args: Namespace,
     *,
-    factor_names: Sequence[str | None],
-    project_root: Path,
+    selected: dict[str | None, tuple[str, ...]],
 ) -> list[_EvaluationTask]:
     group_size = int(args.worker_column_group_size)
     if group_size <= 0:
         raise ValueError("--worker-column-group-size must be positive")
     tasks: list[_EvaluationTask] = []
-    for factor_name in factor_names:
-        columns = _factor_columns(
-            args,
-            factor_name=factor_name,
-            project_root=project_root,
-        )
+    for factor_name, columns in selected.items():
         for index in range(0, len(columns), group_size):
             tasks.append(
                 _EvaluationTask(
@@ -421,7 +389,7 @@ def _run_parallel(
 def _run_sequential(
     args: Namespace,
     *,
-    factor_names: Sequence[str | None],
+    tasks: Sequence[_EvaluationTask],
     project_root: Path,
 ) -> int:
     failures: dict[str, str] = {}
@@ -430,11 +398,6 @@ def _run_sequential(
     # to one wide UNPIVOT of every dense factor column under a small memory
     # limit; that was the source of multi-tens-of-GB temporary spills during
     # factor_update refreshes.
-    tasks = _evaluation_tasks(
-        args,
-        factor_names=factor_names,
-        project_root=project_root,
-    )
     started = monotonic()
     print(f"Evaluate tasks | total={len(tasks)} | workers=1", flush=True)
     for index, task in enumerate(tasks, 1):
@@ -466,39 +429,36 @@ def _run_sequential(
 def run(args: Namespace, *, project_root: str | Path) -> int:
     """Orchestrate optional package prerequisites, metric tasks and postprocessing."""
     root = Path(project_root)
-    if args.factor_data:
+    if args.factor_data is not None:
+        if not args.factor_data.strip():
+            raise ValueError("--factor-data requires a non-empty directory path")
         args.factor_data = (root / args.factor_data).resolve().as_posix()
         if not Path(args.factor_data).is_dir():
             raise ValueError(f"factor data directory is unavailable: {args.factor_data}")
-        if args.storage_factor_name:
-            raise ValueError("--storage-factor-name requires package input")
-    args.factor_name = args.factor_package
     args.output_dir = args.output_dir or (
         "artifacts/factor_evaluation" if args.factor_data else "artifacts/factor_zoo"
     )
     operations = set(args.operation or ("evaluate",))
-    if args.factor_data and (args.all_alpha or "readme" in operations):
-        raise ValueError("data input cannot use registry selection or README updates")
-    if args.factor_data and not args.factor_column:
-        raise ValueError("--factor-data requires explicit --factor-column")
+    if args.factor_data and "readme" in operations:
+        raise ValueError("data input cannot update a package README")
     if args.workers <= 0:
         raise ValueError("workers must be positive")
-    names = _factor_names(args, project_root=root)
+    selected = _selected_columns(args, project_root=root)
+    packages = [name for name in selected if name is not None]
     if "readme" in operations:
         zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=args.factor_zoo_root)
-        for name in names:
+        for name in packages:
             update_acceptance(zoo / name / "README.md", 7, False)
     if "evaluate" in operations:
+        tasks = _evaluation_tasks(args, selected=selected)
         if args.workers == 1:
-            result = _run_sequential(args, factor_names=names, project_root=root)
+            result = _run_sequential(args, tasks=tasks, project_root=root)
         else:
-            result = _run_parallel(args, project_root=root,
-                tasks=_evaluation_tasks(args, factor_names=names, project_root=root))
+            result = _run_parallel(args, project_root=root, tasks=tasks)
         if result:
             return result
     output = resolve_output_root(args.output_dir, project_root=root)
-    for name in names:
-        columns = _factor_columns(args, factor_name=name, project_root=root)
+    for name, columns in selected.items():
         directory = output / name if name is not None else output
         if operations & {"check", "plot", "readme"}:
             # Selecting package input always selects its prerequisite contract.
@@ -506,10 +466,10 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
             for column in columns:
                 options = {"factor_data": args.factor_data} if args.factor_data else {}
                 checker(directory / column, factor_name=name,
-                    factor_source=args.storage_factor_name or name, project_root=root, **options)
+                    factor_source=name, project_root=root, **options)
                 if "plot" in operations:
                     from .visualize import render
                     render(project_root=root, factor_name=name, factor_column=column, output_dir=output)
     if "readme" in operations:
-        return _write_factor_readmes(args, factor_names=names, project_root=root)
+        return _write_factor_readmes(args, factor_names=packages, project_root=root)
     return 0

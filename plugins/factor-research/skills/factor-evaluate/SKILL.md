@@ -13,13 +13,13 @@ description: 评估因子包或已有评分数据，计算 IC、组合收益和�
 
 ## 用法
 
-选择一种输入：
+单次运行选择以下一种方式：
 
-- `--factor-package <name>`：评估因子包。运行前读取已有验证结果，验证范围须覆盖评估区间。代码和数据身份由 Calculate 维护。
+- `--factor-package <name>`：按包名读取 `$ARTIFACTS/factor_data/<name>/` 的因子值。运行前读取已有验证结果，验证范围须覆盖评估区间。代码和数据身份由 Calculate 维护。
 - `--factor-data <directory> --factor-column <column>`：直接读取评分目录中的日度 Parquet。数据须含 `date, code` 和指定的评分列，不需要因子名称、源码包或验证记录。
-- `--all-alpha`：评估已注册的全部非 Barra alpha 因子包。
+- `--target active`：按项目注册表 `active` 批量评估登记的包和列，不按包名前缀过滤。注册表缺失或为空时报错，不回退到扫描所有包。
 
-三种选择互斥。因子包默认评估全部声明列，可用 `--factor-column` 选择列；包名与数据目录名不同时，用 `--storage-factor-name` 指定目录名。直接评分需用 `--reference-factor` 指定参考因子，否则不计算参考相关性；因子包缺省使用项目的 `barra_cne5_styles` 和注册表 `core` 集合，也可用 `--reference-factor` 明确选择已有参考因子。
+三种方式互斥。单个包默认评估全部声明列，可用 `--factor-column` 选列；要评估其他目录，直接用 `--factor-data`。直接评分需用 `--reference-factor` 指定参考因子，否则不计算参考相关性；因子包缺省使用项目的 `barra_cne5_styles` 和注册表 `core` 集合，也可用 `--reference-factor` 明确选择已有参考因子。
 
 `--direction` 指定方向，默认 `auto`，参数值不区分大小写：
 
@@ -53,6 +53,9 @@ description: 评估因子包或已有评分数据，计算 IC、组合收益和�
 ```sh
 # Evaluate a package, check results, plot and update its README.
 uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-package market_cap --operation evaluate --operation check --operation plot --operation readme
+
+# Evaluate the active registry selection.
+uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --target active
 
 # Calculate IC for an existing score column.
 uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data artifacts/compositions/study/run_example/signals --factor-column score --task ic

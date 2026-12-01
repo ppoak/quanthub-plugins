@@ -12,17 +12,13 @@ def add_arguments(parser: ArgumentParser) -> None:
     parser.add_argument("--task", action="append", choices=("ic", "portfolio", "correlation"))
 
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "--all-alpha",
-        action="store_true",
-        help="Evaluate every non-Barra alpha factor.",
-    )
-    source.add_argument("--factor-package", action="append", default=[])
+    source.add_argument("--factor-package", action="append", metavar="NAME",
+                        help="Evaluate one package using its same-name factor_data directory.")
+    source.add_argument("--target", choices=("active",), help="Evaluate the active registry selection.")
     source.add_argument("--factor-data", metavar="DIRECTORY", help="Read scores from this Hive Parquet directory.")
 
     parser.add_argument("--data-root")
     parser.add_argument("--factor-zoo-root")
-    parser.add_argument("--storage-factor-name")
     parser.add_argument("--factor-column", action="append", default=None)
     parser.add_argument("--begin", default=None)
     parser.add_argument("--train-end", default=None)
