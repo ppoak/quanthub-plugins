@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+if __name__ == "__main__":
+    from common.report import run
+
+    raise SystemExit(run(__file__))
+
 import argparse
+import os
 import html
 import re
 import random
 import shutil
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,27 +21,18 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-import pyarrow as pa
-import pyarrow.parquet as pq
+from filelock import FileLock
 
+from common import report
+from common.parquet import write_date_file
+from common.project import configure_project, configured_data_root, parse_dated_args
+from common.universe import load_codes_from_quotes_day, normalize_code
 
-
-
-
-SKILL_ROOT = Path(__file__).resolve().parents[2]
-if str(SKILL_ROOT) not in sys.path:
-    sys.path.insert(0, str(SKILL_ROOT))
-
-from scripts.common.scheduler import configure_project, configured_data_root, record_task_output
-
-from scripts.xueqiu.accounts import XueqiuAccount
-from scripts.xueqiu.client import (
-    TokenInvalidNotifier,
+from xueqiu.accounts import XueqiuAccount
+from xueqiu.client import (
     XueqiuClient,
     add_xueqiu_auth_args,
     create_runtime,
-    load_codes_from_quotes_day,
-    normalize_code,
     optional_int,
     to_xueqiu_symbol,
 )
@@ -127,13 +124,13 @@ def fetch_status_for_code(
     retries: int,
     sleep_seconds: float,
     proxy: str | None,
-    notifier: TokenInvalidNotifier | None,
-) -> tuple[list[XueqiuStatusRow], int]:
+) -> tuple[list[XueqiuStatusRow], int, bool]:
+    if max_pages < 1:
+        raise ValueError("max_pages must be positive")
     client = XueqiuClient(
         accounts,
         host="api.xueqiu.com",
         proxy=proxy,
-        notifier=notifier,
         timeout=timeout,
         retries=retries,
         waf_405_message="Xueqiu request blocked by WAF with HTTP 405",
@@ -175,11 +172,13 @@ def fetch_status_for_code(
             elif created_at_dt < day_begin:
                 should_stop = True
 
-        max_page = optional_int(data.get("maxPage")) or max_pages
-        if should_stop or page >= min(max_pages, max_page):
+        max_page = optional_int(data.get("maxPage"))
+        if should_stop or (max_page is not None and page >= max_page):
             break
+    else:
+        return rows, pages_fetched, True
 
-    return rows, pages_fetched
+    return rows, pages_fetched, False
 
 
 def rows_to_frame(rows: list[XueqiuStatusRow]) -> pd.DataFrame:
@@ -229,43 +228,40 @@ def write_status_part(
     df = rows_to_frame(rows)
     if df.empty:
         return None
-    output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"part_{part_index:04d}.parquet"
-    table = pa.Table.from_pandas(df.drop(columns=["date"]), preserve_index=False)
-    pq.write_table(table, output_path, compression="zstd")
+    write_date_file(df, output_path)
     return output_path
 
 
-def clear_existing_parts(output_dir: Path) -> None:
-    if not output_dir.exists():
-        return
-    for path in output_dir.glob("*.parquet"):
-        path.unlink()
-
-
-def backup_output_dir(output_dir: Path) -> Path | None:
-    if not output_dir.exists():
-        return None
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-    backup_dir = output_dir.parent / f"{output_dir.name}.__backup_{timestamp}"
-    shutil.move(str(output_dir), str(backup_dir))
-    print(f"replace_existing_backup path={backup_dir.as_posix()}", flush=True)
-    return backup_dir
-
-
-def restore_output_backup(output_dir: Path, backup_dir: Path | None) -> None:
-    if backup_dir is None or not backup_dir.exists():
-        return
-    if output_dir.exists():
-        shutil.rmtree(output_dir)
-    shutil.move(str(backup_dir), str(output_dir))
-    print(f"replace_existing_backup_restored path={output_dir.as_posix()}", flush=True)
-
-
-def remove_output_backup(backup_dir: Path | None) -> None:
-    if backup_dir is not None and backup_dir.exists():
-        shutil.rmtree(backup_dir)
-        print(f"replace_existing_backup_removed path={backup_dir.as_posix()}", flush=True)
+@contextmanager
+def staged_partition(output_dir: Path, replace_existing: bool):
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    stage = output_dir.with_name(f".{output_dir.name}.stage")
+    backup = output_dir.with_name(f".{output_dir.name}.backup")
+    with FileLock(output_dir.with_name(f".{output_dir.name}.lock"), timeout=0):
+        # Recover either side of an interrupted two-rename publication.
+        if backup.exists():
+            if output_dir.exists():
+                shutil.rmtree(backup)
+            else:
+                backup.rename(output_dir)
+        if stage.exists():
+            shutil.rmtree(stage)
+        if not replace_existing and any(output_dir.glob("*.parquet")):
+            raise FileExistsError(f"Existing partition requires --replace-existing: {output_dir}")
+        stage.mkdir()
+        try:
+            yield stage
+            if output_dir.exists():
+                output_dir.rename(backup)
+            stage.rename(output_dir)
+        finally:
+            if backup.exists() and not output_dir.exists():
+                backup.rename(output_dir)
+            if stage.exists():
+                shutil.rmtree(stage)
+        if backup.exists():
+            shutil.rmtree(backup)
 
 
 def latest_partition_dir(data_root: Path, table_name: str, trade_date: str) -> tuple[str, Path] | None:
@@ -357,32 +353,32 @@ def parse_args() -> argparse.Namespace:
         description="Fetch Xueqiu per-status comments for a trade date into Hive-partitioned parquet."
     )
     parser.add_argument("--project-root", default=".", help="Target project directory.")
-    parser.add_argument("--date", required=True, help="Trade date, format YYYY-MM-DD or YYYYMMDD.")
+    parser.add_argument("--date", help="Trade date (YYYY-MM-DD or YYYYMMDD). Defaults to today in the business timezone.")
     parser.add_argument("--data-root", default=configured_data_root("XUEQIU_DATA_ROOT"), help="Data root directory.")
-    parser.add_argument("--table-name", default="xueqiu_status", help="Output table name under data root.")
+    parser.add_argument("--table-name", default=os.getenv("XUEQIU_STATUS_TABLE", "xueqiu_status"), help="Output table name under data root.")
     add_xueqiu_auth_args(parser)
     parser.add_argument("--codes", nargs="*", default=None, help="Optional code list, e.g. 688008.SH SZ002384.")
     parser.add_argument("--limit", type=int, default=None, help="Optional limit for smoke tests.")
     parser.add_argument("--full-universe", action="store_true", help="Fetch all stocks from quotes_day instead of candidate mode.")
-    parser.add_argument("--candidate-limit", type=int, default=500, help="Maximum stocks to fetch in candidate mode.")
-    parser.add_argument("--candidate-social-limit", type=int, default=300, help="Top discussions stocks from xueqiu_social_count.")
-    parser.add_argument("--candidate-hot-limit", type=int, default=300, help="Hot-rank stocks from xueqiu_hot_rank.")
-    parser.add_argument("--candidate-cube-limit", type=int, default=200, help="Top cube-rebalance stocks from latest available xueqiu_cube_rebalance date.")
+    parser.add_argument("--candidate-limit", type=int, default=os.getenv("XUEQIU_STATUS_CANDIDATE_LIMIT", "200"), help="Maximum stocks to fetch in candidate mode.")
+    parser.add_argument("--candidate-social-limit", type=int, default=os.getenv("XUEQIU_STATUS_CANDIDATE_SOCIAL_LIMIT", "150"), help="Top discussions stocks from xueqiu_social_count.")
+    parser.add_argument("--candidate-hot-limit", type=int, default=os.getenv("XUEQIU_STATUS_CANDIDATE_HOT_LIMIT", "200"), help="Hot-rank stocks from xueqiu_hot_rank.")
+    parser.add_argument("--candidate-cube-limit", type=int, default=os.getenv("XUEQIU_STATUS_CANDIDATE_CUBE_LIMIT", "100"), help="Top cube-rebalance stocks from latest available xueqiu_cube_rebalance date.")
     parser.add_argument("--start-index", type=int, default=0, help="Zero-based start index in the resolved code list.")
     parser.add_argument("--part-index", type=int, default=0, help="Starting output part index.")
-    parser.add_argument("--workers", type=int, default=4, help="Concurrent symbol workers.")
-    parser.add_argument("--batch-size", type=int, default=100, help="Symbols per output part.")
+    parser.add_argument("--workers", type=int, default=os.getenv("XUEQIU_STATUS_WORKERS", "2"), help="Concurrent symbol workers.")
+    parser.add_argument("--batch-size", type=int, default=os.getenv("XUEQIU_STATUS_BATCH_SIZE", "20"), help="Symbols per output part.")
     parser.add_argument("--count", type=int, default=20, help="Requested rows per page. Xueqiu currently returns 20.")
-    parser.add_argument("--max-pages", type=int, default=50, help="Maximum pages per symbol.")
-    parser.add_argument("--sleep", type=float, default=0.02, help="Sleep seconds before each page request.")
-    parser.add_argument("--timeout", type=float, default=20.0, help="HTTP timeout seconds.")
-    parser.add_argument("--retries", type=int, default=3, help="Retries per page.")
+    parser.add_argument("--max-pages", type=int, default=os.getenv("XUEQIU_STATUS_MAX_PAGES", "20"), help="Maximum pages per symbol.")
+    parser.add_argument("--sleep", type=float, default=os.getenv("XUEQIU_STATUS_SLEEP", "1.0"), help="Sleep seconds before each page request.")
+    parser.add_argument("--timeout", type=float, default=os.getenv("XUEQIU_STATUS_TIMEOUT", "20"), help="HTTP timeout seconds.")
+    parser.add_argument("--retries", type=int, default=os.getenv("XUEQIU_STATUS_RETRIES", "1"), help="Retries per page.")
     parser.add_argument(
         "--replace-existing",
         action="store_true",
         help="Replace an existing date partition. Without this flag, existing partitions fail fast.",
     )
-    return parser.parse_args()
+    return parse_dated_args(parser)
 
 
 def main() -> str:
@@ -390,7 +386,7 @@ def main() -> str:
     args = parse_args()
     trade_date = pd.to_datetime(args.date).date().isoformat()
     data_root = Path(args.data_root)
-    accounts, proxy, notifier = create_runtime(args)
+    accounts, proxy = create_runtime(account_id=args.account, proxy=args.proxy)
 
     codes = args.codes
     if codes is None:
@@ -415,17 +411,7 @@ def main() -> str:
         codes = codes[args.start_index :]
 
     output_dir = data_root / args.table_name / f"date={trade_date}"
-    backup_dir = None
-    had_existing_output = output_dir.exists()
-    existing_parts = list(output_dir.glob("*.parquet")) if output_dir.exists() else []
-    if existing_parts and not args.replace_existing:
-        raise FileExistsError(
-            f"Refusing to replace existing partition without --replace-existing: {output_dir.as_posix()}"
-        )
-    if args.replace_existing:
-        backup_dir = backup_output_dir(output_dir)
-
-    try:
+    with staged_partition(output_dir, args.replace_existing) as stage:
         print(
             f"fetch_start date={trade_date} symbols={len(codes)} workers={args.workers} "
             f"max_pages={args.max_pages} start_index={args.start_index} part_index={args.part_index}",
@@ -435,6 +421,7 @@ def main() -> str:
         total_rows = 0
         total_pages = 0
         failures: list[tuple[str, str]] = []
+        truncated_codes: set[str] = set()
         part_index = args.part_index
 
         for batch_begin in range(0, len(codes), args.batch_size):
@@ -453,20 +440,23 @@ def main() -> str:
                         retries=args.retries,
                         sleep_seconds=args.sleep,
                         proxy=proxy,
-                        notifier=notifier,
                     ): code
                     for code in batch_codes
                 }
                 for future in as_completed(futures):
                     code = futures[future]
                     try:
-                        rows, pages = future.result()
+                        rows, pages, truncated = future.result()
                         batch_rows.extend(rows)
                         total_pages += pages
+                        if truncated:
+                            truncated_codes.add(code)
                     except Exception as exc:  # noqa: BLE001 - CLI should report and continue.
                         failures.append((code, str(exc)))
 
-            output_path = write_status_part(rows=batch_rows, output_dir=output_dir, part_index=part_index)
+            if truncated_codes:
+                report.note("Page limit reached (coverage incomplete)", ", ".join(sorted(truncated_codes)))
+            output_path = write_status_part(rows=batch_rows, output_dir=stage, part_index=part_index)
             total_rows += len(batch_rows)
             done = min(batch_begin + len(batch_codes), len(codes))
             print(
@@ -485,19 +475,11 @@ def main() -> str:
                 print(f"failed code={code} error={message}")
             raise RuntimeError(f"Failed to fetch {len(failures)} of {len(codes)} symbols")
 
-        remove_output_backup(backup_dir)
-        record_task_output(args.table_name, output_dir, total_rows, "partition replacement")
-        summary = f"path={output_dir.as_posix()}; rows={total_rows}; pages={total_pages}; parts={part_index}"
-        print(f"write_done {summary}", flush=True)
-        return summary
-    except Exception:
-        if backup_dir is None and not had_existing_output and output_dir.exists():
-            shutil.rmtree(output_dir)
-            print(f"partial_output_removed path={output_dir.as_posix()}", flush=True)
-        else:
-            restore_output_backup(output_dir, backup_dir)
-        raise
+        if not total_rows:
+            report.fail("No status rows; partition not published")
+            raise ValueError("No status rows")
 
-
-if __name__ == "__main__":
-    main()
+    report.table(args.table_name, output_dir, total_rows)
+    summary = f"path={output_dir.as_posix()}; rows={total_rows}; pages={total_pages}; parts={part_index}"
+    print(f"write_done {summary}", flush=True)
+    return summary

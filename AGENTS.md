@@ -21,7 +21,7 @@
 - 不直接在 `main` 上提交；所有更改都需创建分支和工作树，通过 PR 合并。
 - 开发在独立分支进行，分支采用扁平的 `snake_case` 命名，如 `import_agents`。
 - 分支名应说明用途，不使用 `test`、`dev2`、`tmp` 等无意义名称。
-- 工作树放在仓库根目录的 `worktrees/` 下，通过 `.gitignore` 忽略该目录。
+- 工作树放在仓库根目录的 `.worktrees/` 下，通过 `.gitignore` 忽略该目录。
 
 ### 提交
 
