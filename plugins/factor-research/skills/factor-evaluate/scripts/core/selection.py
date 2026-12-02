@@ -164,18 +164,16 @@ def read_selection_rows(
 ) -> list[tuple[Any, ...]]:
     literal = FactorStorage.sql_literal
     relation = f"read_csv_auto({literal(path.as_posix())}, header=TRUE)"
-    # Legacy IC rows already excluded returns that settled after a split.
-    columns = {row[0] for row in connection.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()}
-    exit_date = "exit_date" if "exit_date" in columns else "date"
+
     source = f"""
         SELECT {literal(column)} AS factor_column, CAST(date AS DATE) AS date,
                CAST(variant AS VARCHAR) AS variant, TRY_CAST(ic AS DOUBLE) AS ic,
-               CAST({exit_date} AS DATE) AS exit_date
+               CAST(exit_date AS DATE) AS exit_date
         FROM {relation}
         WHERE TRY_CAST(ic AS DOUBLE) IS NOT NULL AND isfinite(TRY_CAST(ic AS DOUBLE))
     """
     query = selection_query(
-        direction=str(parameters.get("direction", "auto")),
+        direction=str(parameters["direction"]),
         begin=begin,
         train_end=str(parameters["train_end"]),
         validation_end=str(parameters["validation_end"]),

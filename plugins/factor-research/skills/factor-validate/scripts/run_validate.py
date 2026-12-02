@@ -359,7 +359,7 @@ def _expected_column(
     *,
     allow_generic: bool = False,
 ) -> str:
-    candidates = [f"expected_{factor_column}", f"{factor_column}_expected"]
+    candidates = [f"expected_{factor_column}"]
     if allow_generic:
         candidates.extend((f"expected_{factor_name}", "expected_value", "expected"))
     for candidate in candidates:
@@ -644,8 +644,8 @@ def _prior_validation_control(
         if prior.get("fingerprint") == fingerprint and prior["date"] < before:
             return prior["date"], prior["code"]
         return None
-    valid = ((isinstance(proof, Mapping) and proof.get("status", "pass") == "pass"
-              and proof.get("fingerprint") == fingerprint) or (proof is None and config.get("files")))
+    valid = ((isinstance(proof, Mapping) and proof.get("fingerprint") == fingerprint)
+             or (proof is None and config.get("files")))
     path = directory / "audit.csv"
     if not valid or not path.is_file() or not path.stat().st_size:
         return None
@@ -1076,11 +1076,7 @@ def _value_column(
     kind: str,
     allow_generic: bool,
 ) -> str | None:
-    # Native validators historically used both ``expected_<column>`` and
-    # ``<column>_expected`` spellings.  Accept the latter while normalizing
-    # into the canonical audit schema; otherwise a valid custom audit becomes
-    # an all-null generic column and is reported as a false coverage failure.
-    candidates = [f"{kind}_{factor_column}", f"{factor_column}_{kind}"]
+    candidates = [f"{kind}_{factor_column}"]
     if allow_generic:
         candidates.extend((f"{kind}_{factor_name}", kind))
     if kind == "expected":
@@ -1224,7 +1220,7 @@ def _write_canonical_validation(
         for column in raw_audit.columns
         if column not in {"date", "code", "sample_key"}
         and not str(column).startswith(("expected_", "stored_", "abs_diff"))
-        and not str(column).endswith(("_expected", "_stored", "_abs_diff"))
+        and not str(column).endswith(("_stored", "_abs_diff"))
         and column not in factor_columns
     }
 
@@ -1348,14 +1344,14 @@ def _write_canonical_validation(
         }
         if reasons or validator_error:
             validation["error"] = validator_error or ",".join(dict.fromkeys(reasons))
-        if not payload.get("files") and not payload.get("evaluation"):
+        if not payload.get("files"):
             payload = {"factor": factor}
             if alternate is not None:
                 payload["input"] = alternate
         else:
             previous = payload.get("factor", {})
             if (any(previous.get(key) != value for key, value in factor.items())
-                    or payload.get("input", previous.get("dataset")) != alternate):
+                    or payload.get("input") != alternate):
                 raise ValueError(f"existing evaluation identifies another factor: {destination}")
         snapshot = {"fingerprint": fingerprint, **manifest_reference(source_manifest)}
         payload["validation"] = snapshot if status == "pass" else "fail"

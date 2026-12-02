@@ -13,10 +13,7 @@ def require_validation(column_dir: Path, *, end: str | None = None) -> None:
     if not audit.is_file() or audit.stat().st_size == 0:
         raise ValueError(f"passed validation audit is required: {column_dir}")
     if isinstance(validation, dict):
-        if "status" in validation:
-            through = validation.get("data", {}).get("through") if validation["status"] == "pass" else None
-        else:
-            through = validation.get("through")
+        through = validation.get("through")
     elif validation is None and config.get("files"):
         with audit.open(newline="", encoding="utf-8") as stream:
             through = max((row.get("date") or "" for row in csv.DictReader(stream)), default="")

@@ -169,7 +169,7 @@ def _validation_artifact_state(
             not isinstance(factor, dict)
             or factor.get("name") != factor_name
             or factor.get("column") != column
-            or payload.get("input", factor.get("dataset", factor_name)) != factor_source
+            or payload.get("input", factor_name) != factor_source
         ):
             states.append((column, "factor_identity_mismatch"))
             continue
@@ -184,11 +184,7 @@ def _validation_artifact_state(
             if not through or through < source_end:
                 states.append((column, f"stale_end={through}"))
             continue
-        if isinstance(validation, dict) and "status" in validation:
-            proof = ({"fingerprint": factor.get("fingerprint"), **validation.get("data", {})}
-                     if validation["status"] == "pass" else {})
-        else:
-            proof = validation if isinstance(validation, dict) else {}
+        proof = validation if isinstance(validation, dict) else {}
         if not proof:
             states.append((column, "missing_passing_validation"))
         elif proof.get("fingerprint") != fingerprint:
@@ -236,7 +232,7 @@ def _evaluation_artifact_state(
         try:
             directory = root / column
             config = checker.check_evaluation_config(directory, project_root=project_root, factor_name=factor_name,
-                                                     factor_source=storage_factor_name or factor_name, require_current=True)
+                                                     factor_source=storage_factor_name or factor_name)
             if coverage_type is not None:
                 params = config["parameters"]
                 key = (params["begin"], None, params["execution_lag_days"], params["horizon_days"])

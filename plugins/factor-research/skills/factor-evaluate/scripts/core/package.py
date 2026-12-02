@@ -111,27 +111,25 @@ def refresh_evaluations(
         column_dir = destination / column
         config = check_evaluation_config(
             column_dir, project_root=root, factor_name=factor_name,
-            factor_source=factor_source, require_current=True,
+            factor_source=factor_source,
         )
         parameters = config["parameters"]
         references = tuple(
-            str(value) for value in parameters.get("reference_factors", ())
+            str(value) for value in parameters["reference_factors"]
         )
         key = (
-            parameters.get("begin", settings.begin),
-            str(parameters.get("train_end", settings.train_end)),
-            str(parameters.get("validation_end", settings.validation_end)),
-            int(parameters.get("horizon_days", settings.horizon_days)),
-            int(parameters.get("execution_lag_days", settings.execution_lag_days)),
-            str(parameters.get("price_col", settings.price_col)),
-            int(parameters.get("quantiles", settings.quantiles)),
-            float(parameters.get("top_percentile", settings.top_percentile)),
-            int(parameters.get("rolling_mean_days", settings.rolling_mean_days)),
-            str(
-                parameters.get("industry_level", settings.neutralization_industry_level)
-            ),
+            parameters["begin"],
+            str(parameters["train_end"]),
+            str(parameters["validation_end"]),
+            int(parameters["horizon_days"]),
+            int(parameters["execution_lag_days"]),
+            str(parameters["price_col"]),
+            int(parameters["quantiles"]),
+            float(parameters["top_percentile"]),
+            int(parameters["rolling_mean_days"]),
+            str(parameters["industry_level"]),
             references,
-            str(parameters.get("direction", "auto")),
+            str(parameters["direction"]),
         )
         groups.setdefault(key, []).append(column)
     results: list[Path] = []

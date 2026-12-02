@@ -7,7 +7,6 @@ from .check import (
     EVALUATION_FILES,
     PORTFOLIO_ACCOUNTING,
     check_evaluation_config,
-    evaluation_config,
     read_progress,
 )
 
@@ -85,7 +84,7 @@ class _EvaluationStateMixin:
         states = []
         for column in self.factor_columns:
             destination = self.output_root / column
-            config = evaluation_config(read_config(destination / "config.json"))
+            config = read_config(destination / "config.json")
             factor = config.get("factor")
             if factor and (
                 factor.get("name") != self.cfg.factor_name
@@ -118,7 +117,7 @@ class _EvaluationStateMixin:
         destination = state.output_dir
         config = check_evaluation_config(
             destination, factor_name=self.cfg.factor_name, factor_source=self.cfg.storage_factor_name,
-            factor_data=self.cfg.factor_data, project_root=self.project_root, require_current=True,
+            factor_data=self.cfg.factor_data, project_root=self.project_root,
         )
         if config["parameters"] != self._semantic_parameters():
             raise ValueError(f"evaluation parameters changed: {destination}; rebuild evaluation")
