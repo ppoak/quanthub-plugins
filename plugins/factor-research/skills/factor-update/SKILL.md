@@ -16,25 +16,25 @@ description: 补齐已有因子的最新数据，刷新验证、评估和总览�
 先预览更新计划，不修改数据和文档。预览会核对已有评估的因子身份、配置和三份 CSV 的内容哈希；若评估失效，先运行 Factor Evaluate，不要把结果当作已是最新：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/run_update.py" --target active --dry-run
+uv run --locked python "<path-to-skill>/scripts/run_update.py" --target active --dry-run
 ```
 
 更新数据、验证、评估和总览图，保存运行记录：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/run_update.py" --target active
+uv run --locked python "<path-to-skill>/scripts/run_update.py" --target active
 ```
 
 需要同时更新 README 时：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/run_update.py" --target market_cap --task update --task readme
+uv run --locked python "<path-to-skill>/scripts/run_update.py" --target market_cap --task update --task readme
 ```
 
 只用已有结果更新 README，不重新计算：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/run_update.py" --target market_cap --task readme
+uv run --locked python "<path-to-skill>/scripts/run_update.py" --target market_cap --task readme
 ```
 
 ## 定时调度
@@ -44,28 +44,28 @@ Factor Update 自己提供独立调度器，不并入数据库维护调度器。
 查看调度配置：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/scheduler.py" --project-root . --list-jobs
+uv run --locked python "<path-to-skill>/scripts/scheduler.py" --list-jobs
 ```
 
 立即执行一次：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/scheduler.py" --project-root . --run-once
+uv run --locked python "<path-to-skill>/scripts/scheduler.py" --run-once
 ```
 
 只预览一次更新计划：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/scheduler.py" --project-root . --run-once --dry-run
+uv run --locked python "<path-to-skill>/scripts/scheduler.py" --run-once --dry-run
 ```
 
 长期运行调度器：
 
 ```sh
-.venv/Scripts/python "<path-to-skill>/scripts/scheduler.py" --project-root .
+uv run --locked python "<path-to-skill>/scripts/scheduler.py"
 ```
 
-调度时间、运行日期、日志、锁文件和可选的上游就绪标记从项目 `.env` 读取：
+调度器从进程环境读取下列设置。如果保存在项目 `.env` 中，在上述命令的 `python` 前加 `--env-file .env`：
 
 ```dotenv
 FACTOR_UPDATE_SCHEDULE_TIME=21:00
@@ -87,7 +87,6 @@ FACTOR_UPDATE_REQUIRE_UPSTREAM_READY=1
 | `--target` | 必填，指定因子包或组名 |
 | `--task` | 默认 update；可重复填写 update、readme，固定先更新再写文档 |
 | `--dry-run` | 只预览，可用于任意任务组合 |
-| `--project-root` | 项目目录，默认当前目录 |
 | `--threads` | 选择 Benchmark 已通过的线程数 |
 | `--memory-limit` | 选择 Benchmark 已通过的内存限制 |
 | `--compute-batch-days` | 选择 Benchmark 已通过的每批交易日数 |

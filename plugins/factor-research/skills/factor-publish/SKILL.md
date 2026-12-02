@@ -32,7 +32,7 @@ uv run --locked python "<path-to-skill>/scripts/run_publish.py" --help
 Design 创建 prerelease 时同步设计版 README，Publish 同步完成版。发布默认执行 `--operation publish`，同时更新本地图片链接和 Release 说明。仅重同步当前 README 与 Release 标题时运行：
 
 ```sh
-uv run --locked python "<path-to-skill>/scripts/run_publish.py" --project-root . --factor-name <factor_name> --operation readme
+uv run --locked python "<path-to-skill>/scripts/run_publish.py" --factor-name <factor_name> --operation readme
 ```
 
 该操作仅同步 Release 标题与正文，保留本地验收状态；`--dry-run` 只预览。Release 说明直接采用项目中当前因子 README 全文。

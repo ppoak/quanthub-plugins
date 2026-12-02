@@ -770,7 +770,6 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--operation", choices=("publish", "readme"), default="publish",
         help="Publish complete assets (default), or only synchronize the Release title and README.",
     )
-    parser.add_argument("--project-root", default=".")
     parser.add_argument("--factor-name", required=True)
     parser.add_argument("--output-dir", default=None)
     parser.add_argument("--factor-zoo-root", default=None)
@@ -787,7 +786,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    project_root = Path(args.project_root).expanduser().resolve()
+    project_root = Path.cwd()
     try:
         if args.operation == "readme":
             zoo = resolve_factor_zoo_root(

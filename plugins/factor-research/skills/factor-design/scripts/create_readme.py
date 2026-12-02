@@ -138,7 +138,6 @@ def create_readme(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project-root", type=Path, default=Path("."))
     parser.add_argument("--title", required=True, help="Capitalized English title with digits or underscores; its lowercase, space-to-underscore form must be a Python identifier.")
     parser.add_argument("--motivation", required=True, help="Markdown body for section 1.")
     parser.add_argument("--definition", required=True, help="Markdown body for section 2.")
@@ -154,7 +153,7 @@ def main() -> int:
     try:
         create_readme(title=args.title, motivation=args.motivation,
                       definition=args.definition, parameters=args.parameters, references=args.references,
-                      project_root=args.project_root, reference_pdfs=args.reference_pdf,
+                      reference_pdfs=args.reference_pdf,
                       no_reference_pdf=args.no_reference_pdf, repo=args.repo, target=args.target, dry_run=args.dry_run)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         reason = (exc.stderr or str(exc)) if isinstance(exc, subprocess.CalledProcessError) else str(exc)

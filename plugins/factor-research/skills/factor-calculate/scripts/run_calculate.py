@@ -570,7 +570,6 @@ def main() -> int:
     )
     parser.add_argument("--memory-limit")
     parser.add_argument("--temp-directory")
-    parser.add_argument("--project-root", default=".")
     parser.add_argument(
         "--require-values",
         action="store_true",
@@ -582,7 +581,7 @@ def main() -> int:
         help="Recover an interrupted dataset replacement and exit.",
     )
     args = parser.parse_args()
-    root = Path(args.project_root).resolve()
+    root = Path.cwd()
     if args.recover_only:
         recover_materialization(
             resolve_factor_data_root(project_root=root, artifacts_root=args.artifacts_root),

@@ -1772,9 +1772,8 @@ def calculate_sample(args: argparse.Namespace, root: Path) -> None:
         raise ValueError("SQL sample calculation failed: " + (reason[-1] if reason else f"exit {result.returncode}"))
 
 
-def write_failed_readme(args: argparse.Namespace, error: Exception) -> None:
+def write_failed_readme(args: argparse.Namespace, error: Exception, root: Path) -> None:
     """Replace stale successful results when validation cannot start."""
-    root = Path(args.project_root).resolve()
     zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=args.factor_zoo_root)
     package = resolve_factor_package(args.factor_name, project_root=root, factor_zoo_root=zoo)
     module = load_module_from_path(package.module_path, project_root=root, factor_name=args.factor_name)
@@ -1823,7 +1822,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--temp-directory")
     p.add_argument("--max-sample-codes", type=int)
     p.add_argument("--max-sample-dates", type=int)
-    p.add_argument("--project-root", default=".")
     p.add_argument(
         "--readme-path",
         help="Override the factor README path, relative to project root.",
@@ -1836,6 +1834,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--daily-update", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--retry-failed-range", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    root = Path.cwd()
     if a.retry_failed_range and not a.daily_update:
         p.error("--retry-failed-range requires --daily-update")
     if a.daily_update and (a.sample or not a.no_readme_update):
@@ -1846,13 +1845,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not a.no_readme_update:
         from factor_protocol.readme import update_acceptance
-        root = Path(a.project_root).resolve()
         zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=a.factor_zoo_root)
         target = _resolve_project_path(a.readme_path, root) if a.readme_path else zoo / a.factor_name / "README.md"
         update_acceptance(target, 4, False)
     try:
         if a.sample:
-            calculate_sample(a, Path(a.project_root).resolve())
+            calculate_sample(a, root)
         run_validation(
             factor_name=a.factor_name,
             begin=a.begin,
@@ -1872,7 +1870,7 @@ def main(argv: list[str] | None = None) -> int:
             temp_directory=a.temp_directory,
             max_sample_codes=a.max_sample_codes,
             max_sample_dates=a.max_sample_dates,
-            project_root=Path(a.project_root).resolve(),
+            project_root=root,
             readme_path=a.readme_path,
             update_readme=not a.no_readme_update,
             persist=not a.sample,
@@ -1881,13 +1879,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     except Exception as exc:
         if not a.no_readme_update and not isinstance(exc, AssertionError):
-            write_failed_readme(a, exc)
+            write_failed_readme(a, exc, root)
         if not isinstance(exc, AssertionError):
             print(f"ERROR: {exc}")
         return 1
     finally:
         if a.sample:
-            workspace = Path(a.project_root).resolve() / ".tmp" / "factor_validate" / a.factor_name
+            workspace = root / ".tmp" / "factor_validate" / a.factor_name
             data = workspace / "data"
             for directory in (data, workspace / "artifacts" / "factor_data"):
                 if directory.exists():

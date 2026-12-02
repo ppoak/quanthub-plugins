@@ -8,7 +8,6 @@ from core.evaluation import run
 def add_arguments(parser: ArgumentParser) -> None:
     """Expose the canonical DuckDB evaluation command."""
 
-    parser.add_argument("--project-root", default=".")
     parser.add_argument("--task", action="append", choices=("ic", "portfolio", "correlation"))
 
     source = parser.add_mutually_exclusive_group(required=True)
@@ -107,7 +106,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     add_arguments(parser)
     args = parser.parse_args()
-    root = Path(args.project_root).resolve()
+    root = Path.cwd()
     settings = EvaluationSettings.from_project_root(root)
     _apply_settings(args, settings)
     try:

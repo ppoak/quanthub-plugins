@@ -168,7 +168,7 @@ def refresh_evaluation(cfg: UpdateConfig) -> None:
     temp = (_project_path(cfg.temp_directory, project_root=root) / "evaluation"
             if cfg.temp_directory is not None
             else root / ".tmp" / "factor_update" / (cfg.storage_factor_name or cfg.factor_name) / "evaluation")
-    arguments = ["--factor-package", cfg.factor_name, "--project-root", root.as_posix(),
+    arguments = ["--factor-package", cfg.factor_name,
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
                  "--output-dir", cfg.factor_output_root, "--threads", str(cfg.threads),
                  "--memory-limit", cfg.memory_limit, "--temp-directory", temp.as_posix()]

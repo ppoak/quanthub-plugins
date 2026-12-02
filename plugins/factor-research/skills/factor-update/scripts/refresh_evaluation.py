@@ -21,7 +21,6 @@ from core.shared import EvaluationSettings  # type: ignore[import-not-found]  # 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--factor-package", required=True)
-    parser.add_argument("--project-root", required=True)
     parser.add_argument("--data-root")
     parser.add_argument("--factor-zoo-root")
     parser.add_argument("--storage-factor-name")
@@ -31,7 +30,7 @@ def main() -> int:
     parser.add_argument("--temp-directory", required=True)
     args = parser.parse_args()
 
-    root = Path(args.project_root).resolve()
+    root = Path.cwd()
     settings = EvaluationSettings.from_project_root(root)
     refresh_evaluations(
         factor_name=args.factor_package,

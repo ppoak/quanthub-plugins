@@ -76,7 +76,7 @@ uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data a
 - 直接评分的结果保存到 `<output-dir>/<column>/`，默认目录为 `$ARTIFACTS/factor_evaluation`。因子包默认保存到 `$ARTIFACTS/factor_zoo/<name>/<column>/`。完整评估一起提交三份 CSV 和配置。单项任务可补齐同一数据和参数下的结果，不能覆盖因子包默认目录里的完整结果。文件说明见[评估产物](references/evaluation-artifacts.md)。
 - Evaluate 只负责完整评估。指定 `--begin` 或 `--end` 时，对该区间按当前参数重新生成结果；未指定时使用当前可用数据全量评估。生产增量更新由 Factor Update 负责，不在 Evaluate 中提供续算或重建模式。
 - 直接评分不能使用 `readme`。是否采用或发布因子由用户判断。
-- `--factor-data` 的相对路径以 `--project-root` 为基准。评估只读取评分目录；单独检查或绘图时沿用相同输入和输出目录。
+- `--factor-data` 和 `--output-dir` 的相对路径都以启动时的工作目录为基准。从其他目录启动时，用 `uv run --project /path/to/env-project --directory /path/to/research python /path/to/run_evaluate.py ...` 选择环境和研究目录。单独检查或绘图时沿用相同输入和输出目录。
 
 ## 问题处理
 

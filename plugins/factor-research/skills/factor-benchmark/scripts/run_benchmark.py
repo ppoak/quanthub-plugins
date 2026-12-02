@@ -917,7 +917,6 @@ def make_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--factor-name", required=True)
     parser.add_argument("--end", required=True, type=parse_iso_date)
-    parser.add_argument("--project-root", default=".")
     parser.add_argument("--data-root")
     parser.add_argument("--factor-zoo-root")
     parser.add_argument("--factor-module")
@@ -950,13 +949,12 @@ def make_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_benchmark(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
+def run_benchmark(args: argparse.Namespace, project_root: Path) -> tuple[dict[str, Any], str]:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.factor_name):
         raise ValueError("factor-name must be a valid FactorStorage identifier")
     if len(set(args.compute_batch_days)) != len(args.compute_batch_days):
         raise ValueError("compute-batch-days must not contain duplicates")
 
-    project_root = Path(args.project_root).expanduser().resolve()
     data_root = resolve_data_root(
         project_root=project_root,
         data_root=args.data_root,
@@ -1145,8 +1143,9 @@ def update_calculate_settings(project_root: Path, factor_name: str,
 def main(argv: list[str] | None = None) -> int:
     parser = make_parser()
     args = parser.parse_args(argv)
+    project_root = Path.cwd()
     try:
-        report, status = run_benchmark(args)
+        report, status = run_benchmark(args, project_root)
     except (FileNotFoundError, ValueError, OSError) as exc:
         parser.error(str(exc))
 
@@ -1160,7 +1159,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"compute_batch_days={row['compute_batch_days']}: {row['details']}")
     try:
         update_factor_readme(Path(report["readme_path"]), report)
-        selected = update_calculate_settings(Path(args.project_root).resolve(), args.factor_name, report, status)
+        selected = update_calculate_settings(project_root, args.factor_name, report, status)
         if selected:
             print(f"Calculate config saved | batch_days={selected['FACTOR_CALCULATE_COMPUTE_BATCH_DAYS']} | "
                   f"threads={selected['FACTOR_CALCULATE_THREADS']} | "
