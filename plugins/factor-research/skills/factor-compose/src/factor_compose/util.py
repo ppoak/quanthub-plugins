@@ -1,22 +1,52 @@
 """Import, construct and serialize configured research objects."""
 from datetime import date
 import importlib
+import importlib.util
 import inspect
+import sys
 from pathlib import Path
 import numpy as np
 import pandas as pd
+
+
+_FILE_MODULE = "_factor_compose_file_"
 
 
 def location(value):
     cls = value if isinstance(value, type) else type(value)
     if cls.__module__ == "__main__" or "<locals>" in cls.__qualname__:
         raise ValueError("persistent components must be defined in an importable module")
-    return f"{cls.__module__}:{cls.__qualname__}"
+    module = cls.__module__
+    if module.startswith(_FILE_MODULE):
+        module = bytes.fromhex(module[len(_FILE_MODULE):]).decode("utf-8")
+    return f"{module}:{cls.__qualname__}"
 
 
 def resolve(path):
-    module, name = path.split(":", 1)
-    value = importlib.import_module(module)
+    module, name = path.rsplit(":", 1)
+    if module.startswith(_FILE_MODULE):
+        module = bytes.fromhex(module[len(_FILE_MODULE):]).decode("utf-8")
+    if module.endswith(".py"):
+        source = Path(module).resolve()
+        try:
+            source_name = source.relative_to(Path.cwd()).as_posix()
+        except ValueError:
+            source_name = source.as_posix()
+        module = _FILE_MODULE + source_name.encode("utf-8").hex()
+        if module not in sys.modules:
+            spec = importlib.util.spec_from_file_location(module, source)
+            if spec is None or spec.loader is None:
+                raise ImportError(f"cannot load component file: {source.as_posix()}")
+            value = importlib.util.module_from_spec(spec)
+            sys.modules[module] = value
+            try:
+                spec.loader.exec_module(value)
+            except BaseException:
+                del sys.modules[module]
+                raise
+        value = sys.modules[module]
+    else:
+        value = importlib.import_module(module)
     for part in name.split("."):
         value = getattr(value, part)
     return value

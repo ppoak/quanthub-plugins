@@ -2,6 +2,8 @@
 
 通过以下接口编写自己的数据准备、模型和训练流程。业务类放在模块顶层，以便 YAML 导入和模型恢复。
 
+YAML 的 `class` 可直接填写 `research/scripts/composer.py:Linear`，路径相对于运行时的项目目录，无需创建 `__init__.py`。已安装模块仍使用 `module:Class`。模型保存后从同一项目目录恢复，保留对应源码文件。
+
 | 接口 | 使用方法 |
 | --- | --- |
 | Preprocessor | 实现 `read()` 读取数据，`transform(frame)` 处理特征和训练目标 |
