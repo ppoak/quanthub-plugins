@@ -31,7 +31,7 @@ Context 提供训练截止时间、有序特征、目标列及可选验证数据
 
 ## 评估评分
 
-将已完成运行返回的 `signals` 目录传给 Factor Evaluate 的 `--factor-data`，评分列使用 `--factor-column score`，用 `--output-dir` 指定评估结果目录。
+将已完成运行返回的 `signals` 目录传给 Factor Evaluate 的 `--factor-data`，评分列使用 `--factor-column score`。要为本次评估单独存放结果，用 `--artifacts <目录>`；该列的结果写入 `<目录>/score/`。
 
 按[使用说明](usage.md#运行评估)设置评估日期和参考因子。训练选参使用当时已知的收益，正式评估使用 Factor Evaluate 指定的价格和持有期。
 

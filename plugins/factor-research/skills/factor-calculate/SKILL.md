@@ -27,7 +27,7 @@ uv run --locked python "<path-to-skill>/scripts/run_calculate.py" --help
 
 正式验收覆盖包内全部声明列，以及 `FACTOR_CALCULATE_BEGIN/END` 指定的完整历史；未配置时使用源日历全范围。脚本自动调用 Validate 做收尾独立复算，回写 README 第 6 节并保留 `audit.csv`、`config.json`。完整历史检查与收尾复算均通过才完成验收，维护 README 第 4 节第 4、6 项；失败以非零状态退出。
 
-指定列、使用独立存储名或 `--no-readme-update` 会跳过收尾复算。
+收尾审计默认写入 `$ARTIFACTS/<factor>/<column>/`；`--output-dir` 只覆盖审计根目录，不改变 Parquet 数据位置。指定列、使用独立存储名或 `--no-readme-update` 会跳过收尾复算。
 
 ## 失败介入
 

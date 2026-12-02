@@ -39,7 +39,7 @@ def add_arguments(parser: ArgumentParser) -> None:
     parser.add_argument("--threads", type=int, default=None)
     parser.add_argument("--memory-limit", default=None)
     parser.add_argument("--temp-directory", default=None)
-    parser.add_argument("--output-dir", help="Evaluation output directory.")
+    parser.add_argument("--artifacts", metavar="PATH", help="Evaluation output root (default: ARTIFACTS or ./artifacts).")
     parser.add_argument("--column-batch-size", type=int, default=None)
     parser.add_argument("--date-batch-days", type=int, default=None)
     parser.add_argument(

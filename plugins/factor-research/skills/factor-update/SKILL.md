@@ -96,7 +96,7 @@ FACTOR_UPDATE_REQUIRE_UPSTREAM_READY=1
 
 通常不需要指定资源参数。脚本从各因子 README 的 Benchmark 表中选择最快的成功配置；手动指定时也必须匹配已通过的组合。记录缺失、不完整或格式无法识别时，先完成 Factor Benchmark，不自行猜测配置。计算、验证和评估使用所选线程与内存，后续阶段若资源不足，先处理失败再重试。
 
-数据、因子包、schema 和结果目录读取项目 `.env`，完整用法见 `--help`。
+日更从 `$ARTIFACTS/factor_data/<factor>/` 读取物化数据，在 `$ARTIFACTS/<factor>/<column>/` 核对审计、续算评估和刷新图表；独立输出的试验结果不参与生产更新。路径配置见 [Factor Protocol](../factor-protocol/SKILL.md#项目路径配置)。
 
 ## 更新规则
 

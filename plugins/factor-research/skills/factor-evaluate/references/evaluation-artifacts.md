@@ -1,6 +1,6 @@
 # 评估产物
 
-直接评分的结果保存在 `<output-dir>/<column>/`，默认使用 `$ARTIFACTS/factor_evaluation/<column>/`；因子包默认保存在 `$ARTIFACTS/factor_zoo/<name>/<column>/`。计算、绘图和文档操作见 [Factor Evaluate](../SKILL.md)，参数见[评估配置](evaluation-settings.md)。
+评估根按 `--artifacts PATH`、项目 `ARTIFACTS`、项目下的 `artifacts/` 依次确定。直接评分的结果保存在 `<根>/<列>/`，因子包保存在 `<根>/<包>/<列>/`。计算、绘图和文档操作见 [Factor Evaluate](../SKILL.md)，参数见[评估配置](evaluation-settings.md)。
 
 三类指标都按 `variant` 区分：`raw` 为原始因子值，`neutralized` 为去除行业和市值影响后的值，`rolling_mean` 为中性化值的滚动均值。窗口和行业层级由评估参数指定。
 
@@ -65,7 +65,7 @@ Validate 通过后暂存验证记录，Evaluate 处理完成后清除该记录�
 
 ## audit.csv：已有独立验证结果
 
-由 Factor Validate 生成，Evaluate 不执行独立复算。常见字段为 `date, code, expected_value, stored_value, abs_diff`，另有验证诊断列。因子包评估需要检查此文件及对应的验证记录；直接评分不需要它。
+由 Factor Validate 生成，Evaluate 不执行独立复算。常见字段为 `date, code, expected_value, stored_value, abs_diff`，另有验证诊断列。因子包评估在所选根的列目录检查此文件和验证记录，提交指标时保留 `audit.csv`；不从其他根补读审计。直接评分不需要它。
 
 ## 更新已有结果
 

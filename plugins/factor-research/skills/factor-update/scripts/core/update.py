@@ -14,7 +14,6 @@ from factor_protocol import (
     resolve_factor_data_root,
     resolve_factor_zoo_root,
 )
-from factor_protocol.artifacts import resolve_output_root
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -160,7 +159,6 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
     failed = False
     for name in names:
         cfg = UpdateConfig(factor_name=name, project_root=root, data_root=data_root, factor_zoo_root=zoo,
-                           factor_output_root=resolve_output_root("artifacts/factor_zoo", project_root=root).as_posix(),
                            threads=args.threads, memory_limit=args.memory_limit, compute_batch_days=args.compute_batch_days,
                            temp_directory=args.temp_directory, dry_run=args.dry_run)
         try:

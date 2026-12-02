@@ -1475,16 +1475,20 @@ def run_validation(
     )
     if update_readme:
         validate_readme_target(target_readme)
-    default_output_root = resolve_artifacts_root(project_root=root, artifacts_root=artifacts_root) / "factor_zoo"
+    materialized_root = resolve_artifacts_root(project_root=root, artifacts_root=artifacts_root)
     canonical_root = (
-        _resolve_project_path(output_dir, root)
-        if output_dir is not None
-        else default_output_root
+        resolve_artifacts_root(project_root=root, artifacts_root=output_dir)
+        if output_dir is not None else materialized_root
     )
+    package_output = (canonical_root / factor_name).resolve()
+    reserved = (materialized_root / "factor_data", materialized_root / "compositions")
+    if persist and ((package_output / "config.json").exists()
+                    or any(package_output.is_relative_to(path.resolve()) for path in reserved)):
+        raise ValueError(f"validation output conflicts with another artifact directory: {package_output}")
     if (
         storage_factor_name
         and storage_factor_name != factor_name
-        and canonical_root.resolve() == (resolve_artifacts_root(project_root=root) / "factor_zoo").resolve()
+        and canonical_root.resolve() == resolve_artifacts_root(project_root=root).resolve()
     ):
         raise ValueError("isolated validation requires a separate --output-dir")
     staging_root = root / ".tmp" / "factor_validation" / factor_name / "scratch"
@@ -1578,7 +1582,7 @@ def run_validation(
         controls = {}
         if daily_update:
             sample_dates, controls = _daily_null_sample(
-                storage, columns, begin, end, canonical_root / factor_name, fingerprint, sample_dates,
+                storage, columns, begin, end, package_output, fingerprint, sample_dates,
                 retry=retry_failed_range,
             )
         full_cross_section = bool(controls) or retry_failed_range

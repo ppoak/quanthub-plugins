@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Iterable
 
 import matplotlib
-from factor_protocol.artifacts import resolve_output_root
+from factor_protocol import resolve_artifacts_root
 from .check import check_evaluation_config
 
 matplotlib.use("Agg")
@@ -543,12 +543,12 @@ def _factor_column(
     return columns[0], root / columns[0]
 
 
-def render(*, project_root, factor_name=None, factor_column=None, output_dir="artifacts/factor_zoo",
+def render(*, project_root, factor_name=None, factor_column=None, output_dir=None,
            test_begin=None, test_end=None, turnover_window=20,
            return_column="net_return_5bps", output=None, dpi=180):
     """Render one complete column without modifying metric files."""
     project_root = Path(project_root).resolve()
-    output_dir = resolve_output_root(output_dir, project_root=project_root)
+    output_dir = resolve_artifacts_root(project_root=project_root, artifacts_root=output_dir)
     column, column_dir = _factor_column(
         output_dir, factor_name, factor_column
     )
@@ -593,11 +593,7 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
         return_column=return_column,
         horizon_days=horizon_days,
     )
-    output = (
-        resolve_output_root(output, project_root=project_root)
-        if output
-        else column_dir / "overview.png"
-    )
+    output = project_root / output if output else column_dir / "overview.png"
     output.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(output, dpi=int(dpi), bbox_inches="tight")
     plt.close(figure)

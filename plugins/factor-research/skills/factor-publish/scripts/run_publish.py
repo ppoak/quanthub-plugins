@@ -16,13 +16,12 @@ from time import monotonic, sleep
 from typing import Sequence
 
 from factor_protocol import (
+    resolve_artifacts_root,
     resolve_data_root,
     resolve_factor_data_root,
     resolve_factor_schema_path,
     resolve_factor_zoo_root,
 )
-from factor_protocol.artifacts import resolve_output_root
-from factor_protocol.config import resolve_artifacts_root
 from factor_protocol.fingerprint import factor_definition_fingerprint
 from factor_protocol.identity import require_identity
 from factor_protocol.loader import resolve_factor_package
@@ -369,6 +368,7 @@ def stage_evaluation_assets(
         checker.check_package_evaluation(
             column_dir,
             factor_name=factor_name,
+            factor_source=factor_name,
             project_root=project_root,
         )
         paths = {metric: column_dir / metric for metric in METRIC_FILES}
@@ -671,11 +671,7 @@ def publish_assets(
         project_root=factor_project_root,
         data_root=data_root,
     )
-    resolved_output_dir = (
-        resolve_output_root(output_dir, project_root=factor_project_root)
-        if output_dir is not None
-        else resolve_artifacts_root(project_root=factor_project_root) / "factor_zoo"
-    )
+    resolved_output_dir = resolve_artifacts_root(project_root=factor_project_root, artifacts_root=output_dir)
     started = monotonic()
     print(f"Publish | {factor_name} | tag={resolved_tag}", flush=True)
     print(f"Data: {resolved_data_root.as_posix()}\nArtifacts: {resolved_output_dir.as_posix()}", flush=True)

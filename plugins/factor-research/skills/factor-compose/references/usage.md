@@ -61,7 +61,7 @@ prediction = store.result(run_id)
 
 ## 运行评估
 
-将评分目录传给 Factor Evaluate 的 `--factor-data`，用 `--output-dir` 指定结果目录。`<path-to-skill>` 指 Factor Evaluate 的实际安装目录：
+将评分目录传给 Factor Evaluate 的 `--factor-data`。下例用 `--artifacts` 将本次评估写到项目中的独立目录。`<path-to-skill>` 指 Factor Evaluate 的实际安装目录：
 
 ```python
 import subprocess
@@ -71,7 +71,7 @@ subprocess.run(
     [sys.executable, "<path-to-skill>/scripts/run_evaluate.py",
      "--factor-data", prediction["signals"],
      "--factor-column", "score",
-     "--output-dir", "artifacts/evaluations/" + prediction["run_id"],
+     "--artifacts", "evaluations/" + prediction["run_id"],
      "--operation", "evaluate", "--operation", "check", "--operation", "plot"],
     check=True,
 )

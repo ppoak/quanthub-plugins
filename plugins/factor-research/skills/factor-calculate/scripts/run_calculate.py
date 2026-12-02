@@ -18,6 +18,7 @@ from factor_protocol import (
     FactorCalculateContext,
     FactorStorage,
     call_with_supported_kwargs,
+    resolve_artifacts_root,
     resolve_data_root,
     resolve_factor_data_root,
     resolve_factor_zoo_root,
@@ -631,11 +632,13 @@ def main() -> int:
                    "--end", args.end or max((part.name.removeprefix("date=") for part in path.glob("date=*") if part.is_dir()), default=args.begin),
                    "--threads", str(args.threads)]
         for flag, value in (("--factor-zoo-root", args.factor_zoo_root),
-                            ("--output-dir", args.output_dir),
                             ("--memory-limit", args.memory_limit),
                             ("--temp-directory", args.temp_directory)):
             if value is not None:
                 command.extend((flag, str(value)))
+        if args.output_dir is not None:
+            audit_root = resolve_artifacts_root(project_root=root, artifacts_root=args.output_dir)
+            command.extend(("--output-dir", str(audit_root)))
         try:
             result = subprocess.run(command, cwd=root, check=False)
         except OSError:

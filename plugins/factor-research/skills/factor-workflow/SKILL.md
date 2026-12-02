@@ -50,6 +50,8 @@ flowchart LR
 
 ## 阶段与交接
 
+正式计算后的 Validate、包评估、发布和日更共用 `$ARTIFACTS/<factor>/<column>/` 交接审计、指标和总览图。因子数据仍取自 `$ARTIFACTS/factor_data/<factor>/`。需要单独核验时，Validate 的 `--output-dir` 与 Evaluate 的 `--artifacts` 指向同一结果根目录，不指定为因子数据目录。
+
 | 阶段 | 进入条件与产物 | Skill |
 |---|---|---|
 | 来源 | 研究问题、可追溯依据和数据可用性明确 | — |

@@ -5,7 +5,6 @@ import re
 import subprocess
 import sys
 from factor_protocol import resolve_data_root, resolve_factor_data_root
-from factor_protocol.artifacts import resolve_output_root
 from factor_protocol.loader import _project_path
 from pathlib import Path
 from typing import Sequence
@@ -114,10 +113,7 @@ def refresh_validation(
         project_root=project_root,
         data_root=cfg.data_root,
     )
-    output_root = resolve_output_root(
-        cfg.factor_output_root,
-        project_root=project_root,
-    )
+    output_root = cfg.output_root
     # Keep validation spill files on the caller-selected volume when one is
     # provided.  The default remains the historical per-factor workspace so
     # existing callers keep their layout.  Update runs can therefore move the
@@ -170,14 +166,14 @@ def refresh_evaluation(cfg: UpdateConfig) -> None:
             else root / ".tmp" / "factor_update" / (cfg.storage_factor_name or cfg.factor_name) / "evaluation")
     arguments = ["--factor-package", cfg.factor_name,
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
-                 "--output-dir", cfg.factor_output_root, "--threads", str(cfg.threads),
+                 "--artifacts", str(cfg.output_root), "--threads", str(cfg.threads),
                  "--memory-limit", cfg.memory_limit, "--temp-directory", temp.as_posix()]
     if cfg.storage_factor_name:
         arguments.extend(("--storage-factor-name", cfg.storage_factor_name))
     try:
         run_skill_script(root, "factor-update", "refresh_evaluation.py", arguments, capture_output=True)
         check_arguments = ["--factor-package", cfg.factor_name,
-                           "--factor-zoo-root", str(cfg.factor_zoo_root), "--output-dir", cfg.factor_output_root,
+                           "--factor-zoo-root", str(cfg.factor_zoo_root), "--artifacts", str(cfg.output_root),
                            "--operation", "check", "--operation", "plot"]
         run_skill_script(root, "factor-evaluate", "run_evaluate.py", check_arguments, capture_output=True)
     except subprocess.CalledProcessError as exc:
@@ -191,7 +187,7 @@ def write_readme(cfg: UpdateConfig) -> None:
     report = load_saved_report(root, cfg.factor_name)
     arguments = ["--factor-package", cfg.factor_name,
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
-                 "--output-dir", cfg.factor_output_root, "--operation", "readme"]
+                 "--artifacts", str(cfg.output_root), "--operation", "readme"]
     if isinstance(report.get("threads"), int):
         arguments.extend(("--threads", str(report["threads"])))
     if report.get("memory_limit") and report["memory_limit"] != "—":

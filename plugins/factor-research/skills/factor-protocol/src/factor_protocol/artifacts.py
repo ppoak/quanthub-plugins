@@ -8,22 +8,15 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
-from .config import DEFAULT_ARTIFACTS_ROOT, resolve_artifacts_root
+from .config import resolve_artifacts_root
 
 
 def resolve_output_root(
-    output_root: str | Path,
+    output_root: str | Path | None = None,
     *,
     project_root: str | Path,
 ) -> Path:
-    root = Path(output_root)
-    if root.is_absolute():
-        return root
-    artifacts_anchor = Path(DEFAULT_ARTIFACTS_ROOT)
-    if root.parts and root.parts[0] == artifacts_anchor.name:
-        suffix = Path(*root.parts[1:])
-        return resolve_artifacts_root(project_root=project_root) / suffix
-    return Path(project_root) / root
+    return resolve_artifacts_root(project_root=project_root, artifacts_root=output_root)
 
 
 def factor_column_output(
@@ -181,6 +174,21 @@ def replace_column_directory(staging: str | Path, destination: str | Path) -> No
 
     staged = Path(staging)
     target = Path(destination)
+    # A column is a flat, owned bundle. An output name must never claim a
+    # dataset, a package tree, or unrelated files at the same destination.
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise ValueError(f"not a factor column directory: {target}")
+    if target.is_dir() and any(target.iterdir()):
+        previous = read_config(target / "config.json")
+        incoming = read_config(staged / "config.json")
+        if (not previous.get("factor") or previous["factor"] != incoming.get("factor")
+                or previous.get("input") != incoming.get("input")):
+            raise ValueError(f"not a matching factor column directory: {target}")
+        for path in target.iterdir():
+            # Evaluation invalidates the old plot until it can be rendered again.
+            if (path.is_symlink() or not path.is_file()
+                    or (path.name != "overview.png" and not (staged / path.name).is_file())):
+                raise ValueError(f"unexpected entry in factor column directory: {path}")
     if staged.parent.resolve() != target.parent.resolve():
         if target.is_dir():
             _replace_in_place_from_staging(staged, target)

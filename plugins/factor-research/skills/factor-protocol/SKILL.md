@@ -39,7 +39,10 @@ ARTIFACTS=artifacts
 | 因子源码与 README | `$FACTORZOO/<factor>/` |
 | 上游数据 | `$DATA/<table>/date=YYYY-MM-DD/*.parquet` |
 | 因子数据 | `$ARTIFACTS/factor_data/<factor>/date=YYYY-MM-DD/*.parquet` |
-| 列级验证与评估产物 | `$ARTIFACTS/factor_zoo/<factor>/<column>/` |
+| 因子包的验证与评估产物 | `$ARTIFACTS/<factor>/<column>/` |
+| 直接评分的评估产物 | `$ARTIFACTS/<column>/` |
+
+列目录由验证和评估共同维护。使用这一布局时，项目环境需安装 `factor-protocol>=0.1.1`，以免列目录替换时覆盖其他数据。选择独立输出时避开已有数据、组合运行和其他输入的结果目录。
 
 ## 因子包接口
 

@@ -18,7 +18,7 @@ class FactorPackage:
     factor_root: Path
     module_path: Path
     # Native validators write here only while the public validation dispatcher
-    # normalizes their output under ARTIFACTS/factor_zoo/<factor>/<column>.
+    # normalizes their output under ARTIFACTS/<factor>/<column>.
     dist_dir: Path
     fig_dir: Path
 

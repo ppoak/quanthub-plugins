@@ -2,8 +2,8 @@
 from dataclasses import replace
 from .engine import EvaluationConfig, EvaluationSettings, run_evaluation
 from .shared import (Path, Sequence, Any, FactorPath, resolve_factor_package,
-    load_module_from_path, select_factor_columns, resolve_output_root)
-from factor_protocol import FactorStorage, resolve_data_root
+    load_module_from_path, select_factor_columns)
+from factor_protocol import FactorStorage, resolve_artifacts_root, resolve_data_root
 from factor_protocol.protocol import resolve_factor_columns
 from factor_protocol.registry import load_core_factor_references
 from .validation import require_validation
@@ -62,7 +62,7 @@ def run_package_evaluation(cfg):
         if not factors:
             raise ValueError(f"factor data is unavailable: {storage.factor_root}")
         end = factors[-1]
-    output = resolve_output_root(cfg.output_dir, project_root=root) / cfg.factor_name
+    output = resolve_artifacts_root(project_root=root, artifacts_root=cfg.output_dir) / cfg.factor_name
     for column in columns:
         require_validation(output / column, end=end)
     references = cfg.reference_factors if cfg.daily_update else _resolve_reference_factors(
@@ -77,7 +77,7 @@ def refresh_evaluations(
     project_root: str | Path,
     data_root: str | Path | None = None,
     storage_factor_name: str | None = None,
-    output_root: str | Path = "artifacts/factor_zoo",
+    output_root: str | Path | None = None,
     factor_zoo_root: str | Path | None = None,
     threads: int = 2,
     memory_limit: str | None = "4GB",
@@ -94,7 +94,8 @@ def refresh_evaluations(
         data_root=data_root,
     )
     factor_source = storage_factor_name or factor_name
-    destination = resolve_output_root(output_root, project_root=root) / factor_name
+    output_root = resolve_artifacts_root(project_root=root, artifacts_root=output_root)
+    destination = output_root / factor_name
     groups: dict[tuple[Any, ...], list[str]] = {}
     package = resolve_factor_package(
         factor_name,

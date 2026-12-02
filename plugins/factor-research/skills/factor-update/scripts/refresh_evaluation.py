@@ -24,7 +24,7 @@ def main() -> int:
     parser.add_argument("--data-root")
     parser.add_argument("--factor-zoo-root")
     parser.add_argument("--storage-factor-name")
-    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--artifacts", required=True)
     parser.add_argument("--threads", type=int, required=True)
     parser.add_argument("--memory-limit", required=True)
     parser.add_argument("--temp-directory", required=True)
@@ -37,7 +37,7 @@ def main() -> int:
         project_root=root,
         data_root=args.data_root,
         storage_factor_name=args.storage_factor_name,
-        output_root=args.output_dir,
+        output_root=args.artifacts,
         factor_zoo_root=args.factor_zoo_root,
         threads=args.threads,
         memory_limit=args.memory_limit,
