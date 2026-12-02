@@ -107,7 +107,7 @@ def run_update(args: argparse.Namespace, project_root: Path, logger: logging.Log
         logger.warning("state=skipped reason=update_already_running lock=%s", lock_path)
         return 0
     command = [sys.executable, str(Path(__file__).with_name("run_update.py")),
-               "--project-root", str(project_root), "--target", args.target]
+               "--target", args.target]
     if args.dry_run:
         command.append("--dry-run")
     started = time.monotonic()

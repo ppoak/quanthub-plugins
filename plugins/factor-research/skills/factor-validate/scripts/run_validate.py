@@ -1754,7 +1754,7 @@ def calculate_sample(args: argparse.Namespace, root: Path) -> None:
     settings = _validation_settings(root)
     command = [sys.executable, str(Path(__file__).resolve().parents[2]
                / "factor-calculate/scripts/run_calculate.py"),
-               "--project-root", str(root), "--factor-name", args.factor_name,
+               "--factor-name", args.factor_name,
                "--begin", args.begin, "--end", args.end, "--data-root", str(data),
                "--artifacts-root", str(artifacts),
                "--storage-factor-name", alias, "--threads", str(args.threads or settings["threads"]),

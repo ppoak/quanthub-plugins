@@ -633,7 +633,6 @@ def _build_command(
     storage_factor_name: str,
     data_root: Path,
     factor_zoo_root: Path,
-    project_root: Path,
     temp_directory: Path,
 ) -> list[str]:
     calculate_script = (
@@ -663,8 +662,6 @@ def _build_command(
         str(args.threads),
         "--temp-directory",
         temp_directory.as_posix(),
-        "--project-root",
-        project_root.as_posix(),
     ]
     if args.factor_module:
         command.extend(("--factor-module", args.factor_module))
@@ -772,7 +769,6 @@ def run_calculation_case(
         storage_factor_name=storage_factor_name,
         data_root=data_root,
         factor_zoo_root=factor_zoo_root,
-        project_root=project_root,
         temp_directory=temp_directory,
     )
     started = time.perf_counter()
@@ -798,7 +794,7 @@ def run_calculation_case(
     try:
         try:
             process = subprocess.Popen(
-                command, cwd=work_dir, env=env, stdout=subprocess.PIPE,
+                command, cwd=project_root, env=env, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                 creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
                 start_new_session=(os.name != "nt"),

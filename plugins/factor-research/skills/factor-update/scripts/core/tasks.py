@@ -78,7 +78,7 @@ def recover_calculation(cfg: UpdateConfig) -> None:
         return
     run_skill_script(root, "factor-calculate", "run_calculate.py",
                      ["--factor-name", cfg.factor_name, "--storage-factor-name", name,
-                      "--project-root", root.as_posix(), "--data-root", str(cfg.data_root), "--recover-only"])
+                      "--data-root", str(cfg.data_root), "--recover-only"])
 
 
 def calculate(cfg: UpdateConfig, plan: UpdatePlan) -> str | None:
@@ -88,7 +88,7 @@ def calculate(cfg: UpdateConfig, plan: UpdatePlan) -> str | None:
     arguments = ["--factor-name", cfg.factor_name, "--begin", plan.begin, "--end", plan.end,
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
                  "--threads", str(cfg.threads), "--compute-batch-days", str(cfg.compute_batch_days),
-                 "--temp-directory", temp.as_posix(), "--project-root", root.as_posix(),
+                 "--temp-directory", temp.as_posix(),
                  "--no-readme-update"]
     for flag, value in (("--memory-limit", cfg.memory_limit),
                         ("--storage-factor-name", cfg.storage_factor_name), ("--factor-module", cfg.factor_module)):
@@ -145,8 +145,6 @@ def refresh_validation(
         str(cfg.threads),
         "--temp-directory",
         temp_directory.as_posix(),
-        "--project-root",
-        project_root.as_posix(),
         "--no-readme-update",
         "--daily-update",
     ]
@@ -178,7 +176,7 @@ def refresh_evaluation(cfg: UpdateConfig) -> None:
         arguments.extend(("--storage-factor-name", cfg.storage_factor_name))
     try:
         run_skill_script(root, "factor-update", "refresh_evaluation.py", arguments, capture_output=True)
-        check_arguments = ["--factor-package", cfg.factor_name, "--project-root", root.as_posix(),
+        check_arguments = ["--factor-package", cfg.factor_name,
                            "--factor-zoo-root", str(cfg.factor_zoo_root), "--output-dir", cfg.factor_output_root,
                            "--operation", "check", "--operation", "plot"]
         run_skill_script(root, "factor-evaluate", "run_evaluate.py", check_arguments, capture_output=True)
@@ -191,7 +189,7 @@ def write_readme(cfg: UpdateConfig) -> None:
     root = Path(cfg.project_root)
     preview_readme(project_root=root, factor_zoo_root=cfg.factor_zoo_root, factor_name=cfg.factor_name)
     report = load_saved_report(root, cfg.factor_name)
-    arguments = ["--factor-package", cfg.factor_name, "--project-root", root.as_posix(),
+    arguments = ["--factor-package", cfg.factor_name,
                  "--data-root", str(cfg.data_root), "--factor-zoo-root", str(cfg.factor_zoo_root),
                  "--output-dir", cfg.factor_output_root, "--operation", "readme"]
     if isinstance(report.get("threads"), int):

@@ -626,7 +626,7 @@ def main() -> int:
         print("Calculate phase: independent sample audit", flush=True)
         command = [sys.executable, str(Path(__file__).resolve().parents[2]
                    / "factor-validate" / "scripts" / "run_validate.py"),
-                   "--project-root", str(root), "--factor-name", args.factor_name,
+                   "--factor-name", args.factor_name,
                    "--data-root", str(resolve_data_root(project_root=root, data_root=args.data_root)),
                    "--artifacts-root", str(path.parent.parent), "--begin", args.begin,
                    "--end", args.end or max((part.name.removeprefix("date=") for part in path.glob("date=*") if part.is_dir()), default=args.begin),
@@ -638,7 +638,7 @@ def main() -> int:
             if value is not None:
                 command.extend((flag, str(value)))
         try:
-            result = subprocess.run(command, check=False)
+            result = subprocess.run(command, cwd=root, check=False)
         except OSError:
             if readme.is_file():
                 update_acceptance(readme, 6, False)
