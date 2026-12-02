@@ -13,6 +13,7 @@ project=/srv/quant-project
 scripts=/srv/plugins/database-maintenance/scripts
 python="$project/.venv/bin/python"
 business_date=2026-12-01
+cd "$project"
 
 if "$python" "$scripts/check_trading_day.py" --date "$business_date"; then
   :
@@ -29,8 +30,7 @@ case "$(TZ=Asia/Shanghai date '+%F %H:%M')" in
   "$business_date 15:0"[5-9]) ;;
   *) printf 'Missed snapshot window: %s\n' "$business_date" >&2; exit 1 ;;
 esac
-exec "$python" "$scripts/fetch_eastmoney_intraday_changes.py" \
-  --project-root "$project" --date "$business_date"
+exec "$python" "$scripts/fetch_eastmoney_intraday_changes.py" --date "$business_date"
 ```
 
 只有部署方确认后才执行注册命令。下例以暂停状态创建，核对时间、profile、目标频道、脚本超时和数据源就绪条件后再启用：
@@ -41,7 +41,7 @@ hermes cron create '2026-12-01T15:05:00+08:00' --paused \
   --deliver 'telegram:<chat_id>'
 ```
 
-不要把上面的固定日期脚本注册成每日任务。重复调度实时采集时，由外部编排固定每个批次的业务日并记录漏跑；关闭过期补触发，不以本次启动日替代错过的业务日。雪球组合调仓使用同一个日历检查和 `--date`；RiceQuant 也先检查，再调用 `fetch_ricequant.py --project-root "$project"`，不传 `--date`。
+不要把上面的固定日期脚本注册成每日任务。重复调度实时采集时，由外部编排固定每个批次的业务日并记录漏跑；关闭过期补触发，不以本次启动日替代错过的业务日。雪球组合调仓使用同一个日历检查和 `--date`；RiceQuant 也先检查，再从同一项目目录调用 `fetch_ricequant.py`，不传 `--date`。
 
 ## 不依赖交易日的周期任务
 
@@ -51,8 +51,9 @@ hermes cron create '2026-12-01T15:05:00+08:00' --paused \
 #!/usr/bin/env bash
 set -eu
 project=/srv/quant-project
+cd "$project"
 exec "$project/.venv/bin/python" /srv/plugins/database-maintenance/scripts/xueqiu_relogin.py \
-  --project-root "$project" --check-accounts
+  --check-accounts
 ```
 
 ```sh

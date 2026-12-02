@@ -16,7 +16,6 @@ from .check import EVALUATION_FILES, evaluation_files, evaluation_files_match
 from factor_protocol.artifacts import (
     read_config,
     replace_column_directory,
-    resolve_output_root,
     stage_column_directory,
     write_config,
 )
@@ -50,7 +49,6 @@ __all__ = [
     "EVALUATION_VARIANTS",
     "read_config",
     "replace_column_directory",
-    "resolve_output_root",
     "stage_column_directory",
     "write_config",
     "FactorPath",
@@ -389,7 +387,7 @@ class EvaluationConfig:
     reference_factors: tuple[str, ...] | None = None
     factor_columns: tuple[str, ...] | None = None
     data_root: str | Path | None = None
-    output_dir: str | Path = "artifacts/factor_zoo"
+    output_dir: str | Path | None = None
     factor_zoo_root: str | Path | None = None
     threads: int = 2
     memory_limit: str | None = "4GB"

@@ -14,8 +14,7 @@ from .engine import (
     EvaluationConfig,
 )
 from .package import run_package_evaluation as run_evaluation
-from factor_protocol import resolve_factor_zoo_root
-from factor_protocol.artifacts import resolve_output_root
+from factor_protocol import resolve_artifacts_root, resolve_factor_zoo_root
 from factor_protocol.readme import update_acceptance
 from .validation import check_package_evaluation as check_evaluation_config
 from .check import check_evaluation_config as check_metrics
@@ -76,7 +75,7 @@ def _config_from_args(
         ),
         factor_columns=tuple(args.factor_column) if args.factor_column else None,
         data_root=args.data_root,
-        output_dir=args.output_dir,
+        output_dir=args.artifacts,
         factor_zoo_root=args.factor_zoo_root,
         threads=args.threads,
         memory_limit=args.memory_limit,
@@ -384,9 +383,7 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
         args.factor_data = (root / args.factor_data).resolve().as_posix()
         if not Path(args.factor_data).is_dir():
             raise ValueError(f"factor data directory is unavailable: {args.factor_data}")
-    args.output_dir = args.output_dir or (
-        "artifacts/factor_evaluation" if args.factor_data else "artifacts/factor_zoo"
-    )
+    args.artifacts = resolve_artifacts_root(project_root=root, artifacts_root=args.artifacts)
     operations = set(args.operation or ("evaluate",))
     if args.factor_data and "readme" in operations:
         raise ValueError("data input cannot update a package README")
@@ -414,7 +411,7 @@ def run(args: Namespace, *, project_root: str | Path) -> int:
     if not operations & {"check", "plot", "readme"}:
         return result
 
-    output = resolve_output_root(args.output_dir, project_root=root)
+    output = args.artifacts
     checker = check_metrics if args.factor_data else check_evaluation_config
     options = {"factor_data": args.factor_data} if args.factor_data else {}
     for name, columns in selected.items():

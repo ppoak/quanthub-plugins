@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from factor_protocol import read_config, write_config, resolve_artifacts_root
 from factor_protocol.paths import validate_identifier
-from .util import configuration, resolve
+from .util import _file_reference, configuration, resolve
 
 
 def digest(value):
@@ -49,7 +49,9 @@ def _versions(libraries):
 
 class _Unpickler(pickle.Unpickler):
     def find_class(self, module, name):
-        return resolve(f"{module}:{name}")
+        if (reference := _file_reference(module)) is not None:
+            return resolve(f"{reference}:{name}")
+        return super().find_class(module, name)
 
 
 def _save_state(value, path, libraries):

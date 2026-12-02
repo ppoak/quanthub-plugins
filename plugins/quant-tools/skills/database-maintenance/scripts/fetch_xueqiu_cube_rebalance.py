@@ -154,7 +154,6 @@ def fetch_codes(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fetch Xueqiu cube rebalance trade counts.")
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--date", help="Universe date (YYYY-MM-DD or YYYYMMDD). Defaults to today in the business timezone.")
     parser.add_argument("--data-root", default=configured_data_root("XUEQIU_DATA_ROOT"), help="Data root directory.")
     parser.add_argument("--table-name", default=os.getenv("XUEQIU_CUBE_REBALANCE_TABLE", "xueqiu_cube_rebalance"), help="Output table name under data root.")

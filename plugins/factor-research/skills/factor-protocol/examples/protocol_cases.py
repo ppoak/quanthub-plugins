@@ -180,10 +180,8 @@ class FactorProtocolExamples(unittest.TestCase):
                 )
                 data_root = resolve_data_root(project_root=project_root)
                 schema_path = resolve_factor_schema_path(project_root=project_root)
-                output_root = resolve_output_root(
-                    "artifacts/factor_zoo",
-                    project_root=project_root,
-                )
+                output_root = resolve_output_root(project_root=project_root)
+                explicit_root = resolve_output_root("artifacts/reports", project_root=project_root)
 
             self.assertEqual(
                 package.factor_root,
@@ -194,10 +192,8 @@ class FactorProtocolExamples(unittest.TestCase):
                 schema_path,
                 project_root / "research" / "factors" / "registry.yaml",
             )
-            self.assertEqual(
-                output_root,
-                project_root / "run-artifacts" / "factor_zoo",
-            )
+            self.assertEqual(output_root, project_root / "run-artifacts")
+            self.assertEqual(explicit_root, project_root / "artifacts" / "reports")
             with patch.dict("os.environ", {"DATA": "", "ARTIFACTS": ""}):
                 storage = FactorStorage(
                     "sample_factor",
@@ -232,10 +228,7 @@ class FactorProtocolExamples(unittest.TestCase):
                     "sample_factor",
                     project_root=project_root,
                 )
-                output_root = resolve_output_root(
-                    "artifacts/factor_zoo",
-                    project_root=project_root,
-                )
+                output_root = resolve_output_root(project_root=project_root)
                 data_root = resolve_data_root(project_root=project_root)
                 schema_path = resolve_factor_schema_path(project_root=project_root)
 
@@ -248,7 +241,7 @@ class FactorProtocolExamples(unittest.TestCase):
                 schema_path,
                 project_root / "from-environment" / "registry-environment.yaml",
             )
-            self.assertEqual(output_root, project_root / "output" / "factor_zoo")
+            self.assertEqual(output_root, project_root / "output")
 
     def test_custom_factor_root_loads_relative_package_modules(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

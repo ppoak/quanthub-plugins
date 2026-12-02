@@ -21,24 +21,23 @@ from core.shared import EvaluationSettings  # type: ignore[import-not-found]  # 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--factor-package", required=True)
-    parser.add_argument("--project-root", required=True)
     parser.add_argument("--data-root")
     parser.add_argument("--factor-zoo-root")
     parser.add_argument("--storage-factor-name")
-    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--artifacts", required=True)
     parser.add_argument("--threads", type=int, required=True)
     parser.add_argument("--memory-limit", required=True)
     parser.add_argument("--temp-directory", required=True)
     args = parser.parse_args()
 
-    root = Path(args.project_root).resolve()
+    root = Path.cwd()
     settings = EvaluationSettings.from_project_root(root)
     refresh_evaluations(
         factor_name=args.factor_package,
         project_root=root,
         data_root=args.data_root,
         storage_factor_name=args.storage_factor_name,
-        output_root=args.output_dir,
+        output_root=args.artifacts,
         factor_zoo_root=args.factor_zoo_root,
         threads=args.threads,
         memory_limit=args.memory_limit,

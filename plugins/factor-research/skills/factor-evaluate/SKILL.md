@@ -5,7 +5,7 @@ description: 评估因子包或已有评分数据，计算 IC、组合收益和�
 
 # Factor Evaluate
 
-运行前按 [Factor Protocol 安装说明](../factor-protocol/SKILL.md#安装)检查项目已有环境和依赖。`<path-to-skill>` 指本 Skill 的安装目录。
+运行前按 [Factor Protocol 安装说明](../factor-protocol/SKILL.md#安装)确认项目环境中已安装 `factor-protocol>=0.1.1`。`<path-to-skill>` 指本 Skill 的安装目录。
 
 在项目根目录使用 `uv run --locked python` 运行 `scripts/run_evaluate.py`。参数默认读取 `.env`，命令行参数优先。完整参数见 `--help`，环境配置见[评估配置](references/evaluation-settings.md)。
 
@@ -15,7 +15,7 @@ description: 评估因子包或已有评分数据，计算 IC、组合收益和�
 
 单次运行选择以下一种方式：
 
-- `--factor-package <name>`：按包名读取 `$ARTIFACTS/factor_data/<name>/` 的因子值。运行前读取已有验证结果，验证范围须覆盖评估区间。代码和数据身份由 Calculate 维护。
+- `--factor-package <name>`：按包名读取项目 `ARTIFACTS` 下 `factor_data/<name>/` 的因子值。运行前读取所选评估根中该包、该列的验证结果，验证范围须覆盖评估区间。代码和数据身份由 Calculate 维护。
 - `--factor-data <directory> --factor-column <column>`：直接读取评分目录中的日度 Parquet。数据须含 `date, code` 和指定的评分列，不需要因子名称、源码包或验证记录。
 - `--target active`：按项目注册表 `active` 批量评估登记的包和列，不按包名前缀过滤。注册表缺失或为空时报错，不回退到扫描所有包。
 
@@ -63,20 +63,23 @@ uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --target active
 uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data artifacts/compositions/study/run_example/signals --factor-column score --task ic
 
 # Evaluate a score directory directly.
-uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data artifacts/compositions/study/run_example/signals --factor-column score --output-dir artifacts/evaluations/run_example --direction positive
+uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data artifacts/compositions/study/run_example/signals --factor-column score --artifacts artifacts/evaluations/run_example --direction positive
 
 # Plot existing complete results.
-uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data artifacts/compositions/study/run_example/signals --factor-column score --output-dir artifacts/evaluations/run_example --operation plot
+uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data artifacts/compositions/study/run_example/signals --factor-column score --artifacts artifacts/evaluations/run_example --operation plot
 ```
 
 ## 注意事项
 
 - 日期须满足 `begin <= train_end < validation_end < end`。训练定向和验证选参只使用各自区间内发出信号、且在截止日前已退出的收益。组合跨区间连续运行。
 - `--end` 是请求的最后行情日，省略时使用行情尾日。若请求超出行情，按可用行情计算；提示同时给出请求日期、实际行情范围和可结算的最后信号日。派生日期不写入配置。
-- 直接评分的结果保存到 `<output-dir>/<column>/`，默认目录为 `$ARTIFACTS/factor_evaluation`。因子包默认保存到 `$ARTIFACTS/factor_zoo/<name>/<column>/`。完整评估一起提交三份 CSV 和配置。单项任务可补齐同一数据和参数下的结果，不能覆盖因子包默认目录里的完整结果。文件说明见[评估产物](references/evaluation-artifacts.md)。
+- 两种输入共用同一评估根：依次取 `--artifacts PATH`、项目 `ARTIFACTS`（进程环境优先于 `.env`）、工作目录下的 `artifacts/`。直接评分写到 `<根>/<列>/`；因子包和 `--target active` 写到 `<根>/<包>/<列>/`。检查、绘图和 README 均从同一根读取。
+- 完整评估一起提交三份 CSV 和配置。单项任务可补齐同一数据和参数的结果，但不能覆盖项目默认评估根里的完整因子包结果。若列目录与已有包或数据集目录重名，换一个 `--artifacts` 根，不要删除已有目录。文件说明见[评估产物](references/evaluation-artifacts.md)。
 - Evaluate 只负责完整评估。指定 `--begin` 或 `--end` 时，对该区间按当前参数重新生成结果；未指定时使用当前可用数据全量评估。生产增量更新由 Factor Update 负责，不在 Evaluate 中提供续算或重建模式。
 - 直接评分不能使用 `readme`。是否采用或发布因子由用户判断。
-- `--factor-data` 的相对路径以 `--project-root` 为基准。评估只读取评分目录；单独检查或绘图时沿用相同输入和输出目录。
+- `--artifacts` 只选评估输出，不改评分、因子数据或行情的输入位置。相对的 `--factor-data` 和 `--artifacts` 都从业务工作目录解析，绝对路径直接使用。例如，即使 `.env` 设置 `ARTIFACTS=alternate-output`，显式 `--artifacts artifacts/reports` 仍写到工作目录下的 `artifacts/reports/`。若为因子包另选评估根，先让 Factor Validate 将审计写入同一根。
+- `--artifacts '~/factor reports'` 中的 `~` 未经 shell 展开，表示业务工作目录下名为 `~` 的子目录。要写入用户主目录，可传 `--artifacts "$HOME/factor reports"`。进程环境和 `.env` 中的 `ARTIFACTS` 仍会展开开头的 `~/`。
+- 从其他目录启动时，用 `uv run --project /path/to/env-project --directory /path/to/research python /path/to/run_evaluate.py ...` 选择环境和研究目录。单独检查或绘图时沿用相同输入和输出目录。
 
 ## 问题处理
 

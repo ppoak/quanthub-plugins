@@ -28,10 +28,6 @@ class BigQuantError(RuntimeError):
     pass
 
 
-def project_root(value: str | Path | None = None) -> Path:
-    return Path(value or Path.cwd()).expanduser().resolve()
-
-
 def load_dotenv(path: Path) -> dict[str, str]:
     """Read project values without changing process-level overrides."""
     if not path.is_file():
@@ -55,13 +51,6 @@ def load_dotenv(path: Path) -> dict[str, str]:
             value = value.split(" #", maxsplit=1)[0].strip()
         values[key.strip()] = value
     return values
-
-
-def resolve_output_dir(value: str, *, root: Path | None = None) -> Path:
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = project_root(root) / path
-    return path.resolve()
 
 
 def http_request(
@@ -257,24 +246,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "-o",
         "--output-dir",
-        help="Output directory; defaults to REPORT_DOWNLOAD_DIR from .env.",
+        help="Output directory (default: REPORT_DOWNLOAD_DIR or .tmp/reports).",
     )
     parser.add_argument("--output-name", help="Override the output PDF file name.")
-    parser.add_argument("--project-root", default=".", help="Data project root.")
     args = parser.parse_args(argv)
-    root = project_root(args.project_root)
-    if not root.is_dir():
-        parser.error(f"project root does not exist: {root}")
-    settings = load_dotenv(root / ".env")
+    settings = load_dotenv(Path.cwd() / ".env")
     output_dir = (
         args.output_dir
         or os.environ.get("REPORT_DOWNLOAD_DIR")
         or settings.get("REPORT_DOWNLOAD_DIR")
-        or "references/report-download"
+        or ".tmp/reports"
     )
 
     pdf_url, title = extract_pdf_url(args.url)
-    dest_dir = resolve_output_dir(output_dir, root=root)
+    dest_dir = Path(output_dir).expanduser().resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
     file_name = args.output_name or output_name(title, pdf_url)
     if not file_name.lower().endswith(".pdf"):

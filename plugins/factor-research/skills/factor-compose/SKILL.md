@@ -41,11 +41,11 @@ subprocess.run([
     sys.executable, "<path-to-skill>/scripts/run_evaluate.py",
     "--factor-data", prediction["signals"],
     "--factor-column", "score",
-    "--output-dir", "artifacts/evaluations/" + prediction["run_id"],
+    "--artifacts", "evaluations/" + prediction["run_id"],
 ], check=True)
 ```
 
-`prediction` 是已完成训练的返回结果。评分按日保存 `date, code, score`，评估直接读取原目录，默认计算 IC、组合收益和相关性。`--output-dir` 指定结果目录；参考因子、日期及绘图操作按 [Factor Evaluate 用法](../factor-evaluate/SKILL.md)设置。
+`prediction` 是已完成训练的返回结果。评估从 `signals` 读取每日的 `date, code, score`，计算 IC、组合收益和相关性。上例用 `--artifacts` 覆盖评估输出根，结果写入项目的 `evaluations/<run_id>/score/`，不修改训练产物。参考因子、日期及绘图操作见 [Factor Evaluate 用法](../factor-evaluate/SKILL.md)。
 
 ## 注意事项
 

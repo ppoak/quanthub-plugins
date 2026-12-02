@@ -19,34 +19,8 @@ PROGRESS_FILE = "evaluation_progress.json"
 PARAMETERS = {
     "begin", "train_end", "validation_end", "horizon_days", "execution_lag_days",
     "price_col", "quantiles", "top_percentile", "rolling_mean_days", "industry_level",
-    "direction", "reference_factors",
+    "direction", "reference_factors", "portfolio_accounting",
 }
-
-
-def evaluation_config(config: dict[str, Any]) -> dict[str, Any]:
-    """Read current and legacy metric bundles without copying factor identity."""
-    old = config.get("evaluation")
-    if isinstance(old, Mapping) and old.get("status") == "complete" and all(
-        key in old for key in ("files", "parameters", "begin", "completed_at")
-    ):
-        parameters = {**old["parameters"], "begin": old["begin"]}
-        parameters.setdefault("direction", "auto")
-        config = {
-            **{key: config[key] for key in ("factor", "validation") if key in config},
-            "parameters": {key: value for key, value in parameters.items() if key in PARAMETERS},
-            "files": old["files"],
-            "completed_at": old["completed_at"],
-        }
-    factor = config.get("factor")
-    if not isinstance(factor, Mapping):
-        return config
-    result = {**config, "factor": {key: factor[key] for key in ("name", "column") if key in factor}}
-    alternate_input = factor.get("path") or factor.get("dataset")
-    if alternate_input and alternate_input != factor.get("name"):
-        result.setdefault("input", alternate_input)
-    if config.get("files") and set(config["files"]) != set(EVALUATION_FILES.values()) and factor.get("through"):
-        result.setdefault("partial_end", factor["through"])
-    return result
 
 
 def evaluation_files(output_dir: Path) -> dict[str, str]:
@@ -92,15 +66,9 @@ def check_evaluation_config(
     project_root: str | Path,
     factor_source: str | None = None,
     factor_data: str | Path | None = None,
-    require_current: bool = False,
 ) -> dict[str, Any]:
     """Require a consistent, complete metric bundle."""
-    raw = read_config(column_dir / "config.json")
-    if raw.get("status", "complete") != "complete" or (
-        isinstance(raw.get("evaluation"), Mapping) and raw["evaluation"].get("status") != "complete"
-    ):
-        raise ValueError(f"complete evaluation is required: {column_dir}")
-    config = evaluation_config(raw)
+    config = read_config(column_dir / "config.json")
     factor = config.get("factor")
     if not isinstance(factor, Mapping) or (
         factor.get("name") != factor_name or factor.get("column") != column_dir.name
@@ -117,19 +85,11 @@ def check_evaluation_config(
     if not config.get("files"):
         raise ValueError(f"complete evaluation is required: {column_dir}")
     parameters = config.get("parameters")
-    if not isinstance(parameters, Mapping) or set(parameters) - {"portfolio_accounting", "missing_signal"} != PARAMETERS:
-        raise ValueError(f"evaluation parameters are missing: {column_dir}")
-    accounting = parameters.get("portfolio_accounting")
-    if require_current and accounting != PORTFOLIO_ACCOUNTING:
+    if not isinstance(parameters, Mapping) or set(parameters) != PARAMETERS:
+        raise ValueError(f"invalid evaluation parameters: {column_dir}")
+    if parameters["portfolio_accounting"] != PORTFOLIO_ACCOUNTING:
         raise ValueError(f"portfolio accounting changed: {column_dir}; rebuild evaluation")
-    if accounting not in {None, "continuous", "continuous_v2", PORTFOLIO_ACCOUNTING}:
-        raise ValueError(f"unknown portfolio accounting: {column_dir}")
-    if accounting == PORTFOLIO_ACCOUNTING:
-        if "missing_signal" in parameters:
-            raise ValueError(f"unexpected legacy missing signal policy: {column_dir}")
-        read_progress(column_dir, config)
-    elif parameters.get("missing_signal", "hold") not in ("hold", "liquidate"):
-        raise ValueError(f"invalid missing signal policy: {column_dir}")
+    read_progress(column_dir, config)
     if parameters["direction"] not in {"positive", "negative", "auto"}:
         raise ValueError(f"invalid evaluation direction: {column_dir}")
     try:

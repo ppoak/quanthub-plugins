@@ -20,7 +20,6 @@ def positive_int(value: str) -> int:
 def add_arguments(parser: ArgumentParser) -> None:
     parser.add_argument("--target", required=True,
                         help="Factor package name or schema block name, such as active or core.")
-    parser.add_argument("--project-root", default=".")
     parser.add_argument("--task", action="append", choices=("update", "readme"),
                         help="Repeat to combine tasks. Default: update, without README writeback.")
     parser.add_argument("--dry-run", action="store_true",
@@ -39,7 +38,7 @@ def main() -> int:
     add_arguments(parser)
     args = parser.parse_args()
     try:
-        return run(args, project_root=Path(args.project_root).resolve())
+        return run(args, project_root=Path.cwd())
     except (OSError, ValueError) as exc:
         parser.exit(1, f"Update failed: {exc}\n")
 

@@ -359,7 +359,7 @@ def _expected_column(
     *,
     allow_generic: bool = False,
 ) -> str:
-    candidates = [f"expected_{factor_column}", f"{factor_column}_expected"]
+    candidates = [f"expected_{factor_column}"]
     if allow_generic:
         candidates.extend((f"expected_{factor_name}", "expected_value", "expected"))
     for candidate in candidates:
@@ -644,8 +644,8 @@ def _prior_validation_control(
         if prior.get("fingerprint") == fingerprint and prior["date"] < before:
             return prior["date"], prior["code"]
         return None
-    valid = ((isinstance(proof, Mapping) and proof.get("status", "pass") == "pass"
-              and proof.get("fingerprint") == fingerprint) or (proof is None and config.get("files")))
+    valid = ((isinstance(proof, Mapping) and proof.get("fingerprint") == fingerprint)
+             or (proof is None and config.get("files")))
     path = directory / "audit.csv"
     if not valid or not path.is_file() or not path.stat().st_size:
         return None
@@ -1076,11 +1076,7 @@ def _value_column(
     kind: str,
     allow_generic: bool,
 ) -> str | None:
-    # Native validators historically used both ``expected_<column>`` and
-    # ``<column>_expected`` spellings.  Accept the latter while normalizing
-    # into the canonical audit schema; otherwise a valid custom audit becomes
-    # an all-null generic column and is reported as a false coverage failure.
-    candidates = [f"{kind}_{factor_column}", f"{factor_column}_{kind}"]
+    candidates = [f"{kind}_{factor_column}"]
     if allow_generic:
         candidates.extend((f"{kind}_{factor_name}", kind))
     if kind == "expected":
@@ -1224,7 +1220,7 @@ def _write_canonical_validation(
         for column in raw_audit.columns
         if column not in {"date", "code", "sample_key"}
         and not str(column).startswith(("expected_", "stored_", "abs_diff"))
-        and not str(column).endswith(("_expected", "_stored", "_abs_diff"))
+        and not str(column).endswith(("_stored", "_abs_diff"))
         and column not in factor_columns
     }
 
@@ -1348,14 +1344,14 @@ def _write_canonical_validation(
         }
         if reasons or validator_error:
             validation["error"] = validator_error or ",".join(dict.fromkeys(reasons))
-        if not payload.get("files") and not payload.get("evaluation"):
+        if not payload.get("files"):
             payload = {"factor": factor}
             if alternate is not None:
                 payload["input"] = alternate
         else:
             previous = payload.get("factor", {})
             if (any(previous.get(key) != value for key, value in factor.items())
-                    or payload.get("input", previous.get("dataset")) != alternate):
+                    or payload.get("input") != alternate):
                 raise ValueError(f"existing evaluation identifies another factor: {destination}")
         snapshot = {"fingerprint": fingerprint, **manifest_reference(source_manifest)}
         payload["validation"] = snapshot if status == "pass" else "fail"
@@ -1479,16 +1475,20 @@ def run_validation(
     )
     if update_readme:
         validate_readme_target(target_readme)
-    default_output_root = resolve_artifacts_root(project_root=root, artifacts_root=artifacts_root) / "factor_zoo"
+    materialized_root = resolve_artifacts_root(project_root=root, artifacts_root=artifacts_root)
     canonical_root = (
-        _resolve_project_path(output_dir, root)
-        if output_dir is not None
-        else default_output_root
+        resolve_artifacts_root(project_root=root, artifacts_root=output_dir)
+        if output_dir is not None else materialized_root
     )
+    package_output = (canonical_root / factor_name).resolve()
+    reserved = (materialized_root / "factor_data", materialized_root / "compositions")
+    if persist and ((package_output / "config.json").exists()
+                    or any(package_output.is_relative_to(path.resolve()) for path in reserved)):
+        raise ValueError(f"validation output conflicts with another artifact directory: {package_output}")
     if (
         storage_factor_name
         and storage_factor_name != factor_name
-        and canonical_root.resolve() == (resolve_artifacts_root(project_root=root) / "factor_zoo").resolve()
+        and canonical_root.resolve() == resolve_artifacts_root(project_root=root).resolve()
     ):
         raise ValueError("isolated validation requires a separate --output-dir")
     staging_root = root / ".tmp" / "factor_validation" / factor_name / "scratch"
@@ -1582,7 +1582,7 @@ def run_validation(
         controls = {}
         if daily_update:
             sample_dates, controls = _daily_null_sample(
-                storage, columns, begin, end, canonical_root / factor_name, fingerprint, sample_dates,
+                storage, columns, begin, end, package_output, fingerprint, sample_dates,
                 retry=retry_failed_range,
             )
         full_cross_section = bool(controls) or retry_failed_range
@@ -1754,7 +1754,7 @@ def calculate_sample(args: argparse.Namespace, root: Path) -> None:
     settings = _validation_settings(root)
     command = [sys.executable, str(Path(__file__).resolve().parents[2]
                / "factor-calculate/scripts/run_calculate.py"),
-               "--project-root", str(root), "--factor-name", args.factor_name,
+               "--factor-name", args.factor_name,
                "--begin", args.begin, "--end", args.end, "--data-root", str(data),
                "--artifacts-root", str(artifacts),
                "--storage-factor-name", alias, "--threads", str(args.threads or settings["threads"]),
@@ -1772,9 +1772,8 @@ def calculate_sample(args: argparse.Namespace, root: Path) -> None:
         raise ValueError("SQL sample calculation failed: " + (reason[-1] if reason else f"exit {result.returncode}"))
 
 
-def write_failed_readme(args: argparse.Namespace, error: Exception) -> None:
+def write_failed_readme(args: argparse.Namespace, error: Exception, root: Path) -> None:
     """Replace stale successful results when validation cannot start."""
-    root = Path(args.project_root).resolve()
     zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=args.factor_zoo_root)
     package = resolve_factor_package(args.factor_name, project_root=root, factor_zoo_root=zoo)
     module = load_module_from_path(package.module_path, project_root=root, factor_name=args.factor_name)
@@ -1823,7 +1822,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--temp-directory")
     p.add_argument("--max-sample-codes", type=int)
     p.add_argument("--max-sample-dates", type=int)
-    p.add_argument("--project-root", default=".")
     p.add_argument(
         "--readme-path",
         help="Override the factor README path, relative to project root.",
@@ -1836,6 +1834,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--daily-update", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--retry-failed-range", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    root = Path.cwd()
     if a.retry_failed_range and not a.daily_update:
         p.error("--retry-failed-range requires --daily-update")
     if a.daily_update and (a.sample or not a.no_readme_update):
@@ -1846,13 +1845,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not a.no_readme_update:
         from factor_protocol.readme import update_acceptance
-        root = Path(a.project_root).resolve()
         zoo = resolve_factor_zoo_root(project_root=root, factor_zoo_root=a.factor_zoo_root)
         target = _resolve_project_path(a.readme_path, root) if a.readme_path else zoo / a.factor_name / "README.md"
         update_acceptance(target, 4, False)
     try:
         if a.sample:
-            calculate_sample(a, Path(a.project_root).resolve())
+            calculate_sample(a, root)
         run_validation(
             factor_name=a.factor_name,
             begin=a.begin,
@@ -1872,7 +1870,7 @@ def main(argv: list[str] | None = None) -> int:
             temp_directory=a.temp_directory,
             max_sample_codes=a.max_sample_codes,
             max_sample_dates=a.max_sample_dates,
-            project_root=Path(a.project_root).resolve(),
+            project_root=root,
             readme_path=a.readme_path,
             update_readme=not a.no_readme_update,
             persist=not a.sample,
@@ -1881,13 +1879,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     except Exception as exc:
         if not a.no_readme_update and not isinstance(exc, AssertionError):
-            write_failed_readme(a, exc)
+            write_failed_readme(a, exc, root)
         if not isinstance(exc, AssertionError):
             print(f"ERROR: {exc}")
         return 1
     finally:
         if a.sample:
-            workspace = Path(a.project_root).resolve() / ".tmp" / "factor_validate" / a.factor_name
+            workspace = root / ".tmp" / "factor_validate" / a.factor_name
             data = workspace / "data"
             for directory in (data, workspace / "artifacts" / "factor_data"):
                 if directory.exists():

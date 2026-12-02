@@ -1,6 +1,6 @@
 # 评估产物
 
-直接评分的结果保存在 `<output-dir>/<column>/`，默认使用 `$ARTIFACTS/factor_evaluation/<column>/`；因子包默认保存在 `$ARTIFACTS/factor_zoo/<name>/<column>/`。计算、绘图和文档操作见 [Factor Evaluate](../SKILL.md)，参数见[评估配置](evaluation-settings.md)。
+评估根按 `--artifacts PATH`、项目 `ARTIFACTS`、项目下的 `artifacts/` 依次确定。直接评分的结果保存在 `<根>/<列>/`，因子包保存在 `<根>/<包>/<列>/`。计算、绘图和文档操作见 [Factor Evaluate](../SKILL.md)，参数见[评估配置](evaluation-settings.md)。
 
 三类指标都按 `variant` 区分：`raw` 为原始因子值，`neutralized` 为去除行业和市值影响后的值，`rolling_mean` 为中性化值的滚动均值。窗口和行业层级由评估参数指定。
 
@@ -50,7 +50,7 @@
 ## config.json：本次评估的记录
 
 - `factor` 记录因子包名和因子列。显式指定评分目录或替代数据目录时，`input` 记录该输入。
-- `parameters` 记录评估的实际参数，包括起始日、样本划分和收益口径。`portfolio_accounting` 标记组合计算口径。`computed_signal_v3` 与旧版持仓口径不可混合续算。
+- `parameters` 记录评估的实际参数，包括起始日、样本划分和收益口径。`portfolio_accounting` 的值为 `computed_signal_v3`。续算时使用与已保存结果一致的参数。
 - `files` 记录已提交 CSV 的摘要。三个文件齐备并通过核对后，才能检查完整结果、绘图和发布。
 - `evaluation_progress.json` 单独记录各指标已处理的输入范围，`progress_sha256` 校验它的内容。该记录与指标文件一同提交，不是用户参数，也不以有收益记录的最后一天替代已处理信号日。
 - `completed_at` 是评估完成时间，供 README 使用。
@@ -65,8 +65,8 @@ Validate 通过后暂存验证记录，Evaluate 处理完成后清除该记录�
 
 ## audit.csv：已有独立验证结果
 
-由 Factor Validate 生成，Evaluate 不执行独立复算。常见字段为 `date, code, expected_value, stored_value, abs_diff`，另有验证诊断列。因子包评估需要检查此文件及对应的验证记录；直接评分不需要它。
+由 Factor Validate 生成，Evaluate 不执行独立复算。常见字段为 `date, code, expected_value, stored_value, abs_diff`，另有验证诊断列。因子包评估在所选根的列目录检查此文件和验证记录，提交指标时保留 `audit.csv`；不从其他根补读审计。直接评分不需要它。
 
 ## 更新已有结果
 
-日更沿用已有设置，从各指标首个尚未处理且可结算的信号日起续算；参考数据分别记录进度。分项计算只更新选定指标，不兼容或已损坏的旧指标会导致本次操作失败，不会被静默删除。相关性沿用 IC 和组合收益的股票筛选口径，也受退出行情可用性的限制。无法续算时，日更会报告具体原因。历史修订或评估口径变化需要单独处理。
+日更沿用已有设置，从各指标首个尚未处理且可结算的信号日起续算；参考数据分别记录进度。分项计算只更新选定指标；其余指标的参数、进度或文件摘要不匹配时，本次操作失败，不覆盖原文件。相关性沿用 IC 和组合收益的股票筛选口径，也受退出行情可用性的限制。无法续算时，日更会报告具体原因。历史修订或评估口径变化需要单独处理。

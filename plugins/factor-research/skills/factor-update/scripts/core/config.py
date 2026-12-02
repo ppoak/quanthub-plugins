@@ -7,7 +7,7 @@ import yaml
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date
-from factor_protocol import FactorPath, resolve_factor_columns, resolve_factor_schema_path
+from factor_protocol import FactorPath, resolve_artifacts_root, resolve_factor_columns, resolve_factor_schema_path
 from factor_protocol.fingerprint import factor_definition_fingerprint
 from factor_protocol.loader import load_module_from_path, resolve_factor_package
 from factor_protocol.readme import acceptance_items
@@ -30,11 +30,17 @@ class UpdateConfig:
     dry_run: bool = False
     refresh_validation: bool = True
     refresh_evaluation: bool = True
-    factor_output_root: str = "artifacts/factor_zoo"
+    factor_output_root: str | Path | None = None
     memory_limit: str | None = None
     temp_directory: str | Path | None = None
     validation_memory_limit: str | None = None
     project_root: str | Path | None = None
+
+    @property
+    def output_root(self) -> Path:
+        return resolve_artifacts_root(
+            project_root=self.project_root or Path.cwd(), artifacts_root=self.factor_output_root,
+        )
 
 
 @dataclass(frozen=True)

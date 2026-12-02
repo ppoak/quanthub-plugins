@@ -231,7 +231,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--check-accounts", action="store_true",
         help="Verify each account. Request QR login for missing or rejected tokens.",
     )
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--env-path", default=".env", help="Dotenv path relative to the project directory, or an absolute path.")
     parser.add_argument("--profile-dir", help="Root directory for persistent per-account login profiles")
     return parser.parse_args(argv)
@@ -239,7 +238,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    os.chdir(Path(args.project_root).expanduser())
     path = Path(args.env_path)
     load_env_file(path)
     try:

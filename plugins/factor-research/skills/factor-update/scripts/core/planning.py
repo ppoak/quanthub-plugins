@@ -8,7 +8,6 @@ import re
 import uuid
 from datetime import date
 from factor_protocol import FactorStorage, resolve_factor_columns, resolve_factor_data_root
-from factor_protocol.artifacts import resolve_output_root
 from factor_protocol.fingerprint import factor_definition_fingerprint
 from factor_protocol.identity import read_identity
 from factor_protocol.loader import _project_path, load_module_from_path, resolve_factor_package
@@ -136,7 +135,7 @@ def _refresh_failure_marker(project_root: Path, factor_name: str) -> Path:
 def _validation_artifact_state(
     *,
     project_root: Path,
-    output_root: str | Path,
+    output_root: Path,
     factor_name: str,
     factor_columns: Sequence[str],
     source_end: str,
@@ -144,7 +143,7 @@ def _validation_artifact_state(
 ) -> tuple[str, tuple[str, ...]] | None:
     """Check the package's validation handoff artifacts."""
 
-    root = resolve_output_root(output_root, project_root=project_root) / factor_name
+    root = output_root / factor_name
     factor_source = storage_factor_name or factor_name
     factor_data = resolve_factor_data_root(project_root=project_root)
     identity = read_identity(factor_data / factor_source)
@@ -169,7 +168,7 @@ def _validation_artifact_state(
             not isinstance(factor, dict)
             or factor.get("name") != factor_name
             or factor.get("column") != column
-            or payload.get("input", factor.get("dataset", factor_name)) != factor_source
+            or payload.get("input", factor_name) != factor_source
         ):
             states.append((column, "factor_identity_mismatch"))
             continue
@@ -184,11 +183,7 @@ def _validation_artifact_state(
             if not through or through < source_end:
                 states.append((column, f"stale_end={through}"))
             continue
-        if isinstance(validation, dict) and "status" in validation:
-            proof = ({"fingerprint": factor.get("fingerprint"), **validation.get("data", {})}
-                     if validation["status"] == "pass" else {})
-        else:
-            proof = validation if isinstance(validation, dict) else {}
+        proof = validation if isinstance(validation, dict) else {}
         if not proof:
             states.append((column, "missing_passing_validation"))
         elif proof.get("fingerprint") != fingerprint:
@@ -221,12 +216,12 @@ def _evaluate_module(name: str):
 
 
 def _evaluation_artifact_state(
-    *, project_root: Path, output_root: str | Path, factor_name: str,
+    *, project_root: Path, output_root: Path, factor_name: str,
     factor_columns: Sequence[str], storage_factor_name: str | None = None,
     storage: FactorStorage | None = None,
 ) -> tuple[str, tuple[str, ...]] | None:
     """Verify the bundle; when factor calculation is idle, also plan settlement."""
-    root = resolve_output_root(output_root, project_root=project_root) / factor_name
+    root = output_root / factor_name
     checker = _evaluate_module("check")
     coverage_type = _evaluate_module("coverage").EvaluationCoverage if storage is not None else None
     windows = {}
@@ -236,7 +231,7 @@ def _evaluation_artifact_state(
         try:
             directory = root / column
             config = checker.check_evaluation_config(directory, project_root=project_root, factor_name=factor_name,
-                                                     factor_source=storage_factor_name or factor_name, require_current=True)
+                                                     factor_source=storage_factor_name or factor_name)
             if coverage_type is not None:
                 params = config["parameters"]
                 key = (params["begin"], None, params["execution_lag_days"], params["horizon_days"])
@@ -304,7 +299,7 @@ def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
                                 before_end=before_end, after_end=before_end)
         if cfg.dry_run:
             if before_end and cfg.refresh_evaluation:
-                evaluation = _evaluation_artifact_state(project_root=root, output_root=cfg.factor_output_root,
+                evaluation = _evaluation_artifact_state(project_root=root, output_root=cfg.output_root,
                                                         factor_name=cfg.factor_name, factor_columns=columns,
                                                         storage_factor_name=cfg.storage_factor_name)
                 if evaluation:
@@ -321,10 +316,10 @@ def plan_update(cfg: UpdateConfig) -> UpdatePlan | UpdateResult:
 def _plan_refresh(cfg: UpdateConfig, *, storage: FactorStorage, end: str, before_end: str,
                   columns: tuple[str, ...]) -> UpdatePlan | UpdateResult:
     project_root = Path(cfg.project_root or Path.cwd())
-    validation_state = _validation_artifact_state(project_root=project_root, output_root=cfg.factor_output_root,
+    validation_state = _validation_artifact_state(project_root=project_root, output_root=cfg.output_root,
                                       factor_name=cfg.factor_name, factor_columns=columns,
                                       source_end=before_end, storage_factor_name=cfg.storage_factor_name)
-    evaluation_state = _evaluation_artifact_state(project_root=project_root, output_root=cfg.factor_output_root,
+    evaluation_state = _evaluation_artifact_state(project_root=project_root, output_root=cfg.output_root,
                                                   factor_name=cfg.factor_name, factor_columns=columns, storage=storage,
                                                   storage_factor_name=cfg.storage_factor_name)
     state = validation_state or evaluation_state

@@ -6,7 +6,7 @@
 
 结论直接写入因子 README 第 6 节“因子验证”，替换上次的结果表，并更新对应验收项。脚本不另生成验证报告。结果表记录验证区间、样本数量、覆盖率、误差和失败原因。
 
-检查已有数据时，还保留每列的两个文件：`audit.csv` 用于查看逐条差异，`config.json` 用于核对参数、状态和使用的数据。默认目录为 `$ARTIFACTS/factor_zoo/<factor_name>/<factor_column>/`。验证过程中的临时计算文件在结束后清理，结论保留在 README。
+检查已有数据时，还保留每列的两个文件：`audit.csv` 用于查看逐条差异，`config.json` 用于核对参数、状态和使用的数据。默认目录为 `$ARTIFACTS/<factor_name>/<factor_column>/`。验证过程中的临时计算文件在结束后清理，结论保留在 README。
 
 ## 样本怎么选
 

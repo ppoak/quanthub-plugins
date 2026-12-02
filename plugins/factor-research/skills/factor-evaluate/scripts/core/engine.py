@@ -8,7 +8,7 @@ from time import monotonic
 
 from .coverage import EvaluationCoverage
 from .compute import _EvaluationComputeMixin
-from factor_protocol import resolve_data_root, resolve_factor_data_root
+from factor_protocol import resolve_artifacts_root, resolve_data_root
 from .results import _EvaluationResultsMixin
 from .shared import (
     CORRELATION_COLUMNS,
@@ -35,7 +35,6 @@ from .shared import (
     read_config,
     print_progress,
     replace_column_directory,
-    resolve_output_root,
     shutil,
     validate_identifier,
     write_config,
@@ -75,9 +74,7 @@ class _EvaluationEngine(
         self.data_root = Path(cfg.data_root)
         if not self.data_root.is_absolute():
             self.data_root = project_root / self.data_root
-        self.output_root = resolve_output_root(
-            cfg.output_dir, project_root=project_root
-        )
+        self.output_root = resolve_artifacts_root(project_root=project_root, artifacts_root=cfg.output_dir)
         if cfg.factor_name is not None:
             self.output_root = self.output_root / cfg.factor_name
         self.coverage = EvaluationCoverage(storage, cfg.begin, cfg.end, cfg.execution_lag_days, cfg.horizon_days)

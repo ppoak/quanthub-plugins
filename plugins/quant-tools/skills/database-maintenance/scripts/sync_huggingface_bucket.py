@@ -36,7 +36,6 @@ ALL_TABLES = [*FULL_TABLES, "quotes_min"]
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Sync QuantHub database parquet tables to a Hugging Face Storage Bucket.")
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--data-root", default=configured_data_root("HUGGINGFACE_BACKUP_DATA_ROOT"))
     parser.add_argument("--bucket-id", default=os.getenv("HUGGINGFACE_BUCKET_ID") or os.getenv("HUGGINGFACE_BACKUP_BUCKET_ID"))
     parser.add_argument("--remote-prefix", default=os.getenv("HUGGINGFACE_BACKUP_REMOTE_PREFIX", "tables"))

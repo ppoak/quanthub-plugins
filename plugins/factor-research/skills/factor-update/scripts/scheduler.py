@@ -107,7 +107,7 @@ def run_update(args: argparse.Namespace, project_root: Path, logger: logging.Log
         logger.warning("state=skipped reason=update_already_running lock=%s", lock_path)
         return 0
     command = [sys.executable, str(Path(__file__).with_name("run_update.py")),
-               "--project-root", str(project_root), "--target", args.target]
+               "--target", args.target]
     if args.dry_run:
         command.append("--dry-run")
     started = time.monotonic()
@@ -125,7 +125,6 @@ def run_update(args: argparse.Namespace, project_root: Path, logger: logging.Log
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project-root", default=".")
     parser.add_argument("--target", default=os.getenv("FACTOR_UPDATE_TARGET", DEFAULT_TARGET))
     parser.add_argument("--schedule-time", type=parse_clock,
                         default=parse_clock(os.getenv("FACTOR_UPDATE_SCHEDULE_TIME", DEFAULT_TIME)))
@@ -146,7 +145,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = build_parser().parse_args()
-    project_root = Path(args.project_root).resolve()
+    project_root = Path.cwd()
     if args.list_jobs:
         days = ",".join(str(day) for day in sorted(args.schedule_days))
         print(f"factor_update\t{args.schedule_time.strftime('%H:%M')}\tdays={days}\ttarget={args.target}")

@@ -6,14 +6,12 @@ of ``factor-protocol`` and never changes canonical CSV or JSON artifacts.
 
 from __future__ import annotations
 
-from .check import evaluation_config, evaluation_files_match
-
-import json
 from pathlib import Path
 from typing import Iterable
 
 import matplotlib
-from factor_protocol.artifacts import resolve_output_root
+from factor_protocol import resolve_artifacts_root
+from .check import check_evaluation_config
 
 matplotlib.use("Agg")
 
@@ -32,7 +30,7 @@ VARIANT_COLORS = {
     "rolling_mean": "#2ca02c",
 }
 REQUIRED_FILES = ("ic.csv", "returns.csv", "correlation.csv", "config.json")
-REQUIRED_IC_COLUMNS = {"date", "variant", "ic"}
+REQUIRED_IC_COLUMNS = {"date", "exit_date", "variant", "ic"}
 REQUIRED_RETURN_COLUMNS = {
     "date",
     "variant",
@@ -56,13 +54,6 @@ def _parse_date(value: str | None, *, label: str) -> pd.Timestamp | None:
     if pd.isna(parsed):
         raise ValueError(f"{label} must be an ISO date: {value}")
     return pd.Timestamp(parsed).normalize()
-
-
-def _read_config(path: Path) -> dict:
-    try:
-        return evaluation_config(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"cannot read evaluation config: {path}") from exc
 
 
 def _infer_test_window(
@@ -100,22 +91,21 @@ def _require_columns(frame: pd.DataFrame, required: set[str], name: str) -> None
 
 
 def _load_inputs(
-    column_dir: Path,
+    column_dir: Path, *, factor_name: str | None, project_root: Path,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict]:
     missing = [name for name in REQUIRED_FILES if not (column_dir / name).is_file()]
     if missing:
         raise FileNotFoundError(
             f"evaluation directory is incomplete: {column_dir}; missing {', '.join(missing)}"
         )
+    config = check_evaluation_config(column_dir, factor_name=factor_name, project_root=project_root)
     ic = pd.read_csv(column_dir / "ic.csv")
     returns = pd.read_csv(column_dir / "returns.csv")
     correlation = pd.read_csv(column_dir / "correlation.csv")
     _require_columns(ic, REQUIRED_IC_COLUMNS, "ic.csv")
     _require_columns(returns, REQUIRED_RETURN_COLUMNS, "returns.csv")
     _require_columns(correlation, REQUIRED_CORRELATION_COLUMNS, "correlation.csv")
-    config = _read_config(column_dir / "config.json")
-    if not evaluation_files_match(column_dir, config):
-        raise ValueError("overview requires complete matching metric files")
+
     for frame in (ic, returns, correlation):
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce").dt.normalize()
         frame["variant"] = frame["variant"].astype(str)
@@ -553,16 +543,16 @@ def _factor_column(
     return columns[0], root / columns[0]
 
 
-def render(*, project_root, factor_name=None, factor_column=None, output_dir="artifacts/factor_zoo",
+def render(*, project_root, factor_name=None, factor_column=None, output_dir=None,
            test_begin=None, test_end=None, turnover_window=20,
            return_column="net_return_5bps", output=None, dpi=180):
     """Render one complete column without modifying metric files."""
     project_root = Path(project_root).resolve()
-    output_dir = resolve_output_root(output_dir, project_root=project_root)
+    output_dir = resolve_artifacts_root(project_root=project_root, artifacts_root=output_dir)
     column, column_dir = _factor_column(
         output_dir, factor_name, factor_column
     )
-    ic, returns, correlation, config = _load_inputs(column_dir)
+    ic, returns, correlation, config = _load_inputs(column_dir, factor_name=factor_name, project_root=project_root)
     inferred_begin, inferred_end = _infer_test_window(
         config, (ic, returns, correlation)
     )
@@ -603,11 +593,7 @@ def render(*, project_root, factor_name=None, factor_column=None, output_dir="ar
         return_column=return_column,
         horizon_days=horizon_days,
     )
-    output = (
-        resolve_output_root(output, project_root=project_root)
-        if output
-        else column_dir / "overview.png"
-    )
+    output = project_root / output if output else column_dir / "overview.png"
     output.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(output, dpi=int(dpi), bbox_inches="tight")
     plt.close(figure)

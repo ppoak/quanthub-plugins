@@ -2,7 +2,11 @@
 
 ## 配置与运行
 
-业务类放在项目可导入的 Python 模块中。YAML 用 `class: module:Class` 指定类，`params` 传入构造参数，`inputs` 传入 `run()` 参数。`$config` 读取其他配置，`$ref` 读取前面步骤的返回值。
+YAML 的 `class` 用冒号分隔来源和类名。`models.py:Linear` 只导入 Python 模块 `models.py`，导入失败不会改读同名文件。模块名用点分隔，每一段都必须是 Python 标识符，且不能是关键字。
+
+读取项目内的 `.py` 文件必须以 `./` 开头，例如 `./models.py:Linear` 或 `./scripts/composer.py:Models.Linear`（嵌套类）。路径相对于启动命令时的项目目录，而非 YAML 所在目录；不接受绝对路径或反斜杠。原配置中的 `composition_zoo/.../composer.py:Linear` 应改为 `./composition_zoo/.../composer.py:Linear`。
+
+`params` 传入构造参数，`inputs` 传入 `run()` 参数。`$config` 读取其他配置，`$ref` 读取前面步骤的返回值。
 
 ```yaml
 class: factor_compose:Workflow
@@ -18,6 +22,8 @@ params:
 ```
 
 `preprocessor.yaml` 选择数据准备类，`training.yaml` 选择训练 Workflow 和模型。步骤按顺序执行，步骤内的 `params` 覆盖阶段配置的同名参数。`$ref` 可读取结果字段，例如 `{$ref: composed.run_id}`。
+
+未配置 `store` 时，工作流按 `name` 原样保存运行记录。上例写入 `$ARTIFACTS/compositions/example/<run_id>/run.json`；显式配置 `store` 时使用该 Store 的目录。
 
 ```sh
 uv run --locked python -m factor_compose --config config/workflow.yaml
@@ -55,7 +61,7 @@ prediction = store.result(run_id)
 
 ## 运行评估
 
-将评分目录传给 Factor Evaluate 的 `--factor-data`，用 `--output-dir` 指定结果目录。`<path-to-skill>` 指 Factor Evaluate 的实际安装目录：
+将评分目录传给 Factor Evaluate 的 `--factor-data`。下例用 `--artifacts` 将本次评估写到项目中的独立目录。`<path-to-skill>` 指 Factor Evaluate 的实际安装目录：
 
 ```python
 import subprocess
@@ -65,7 +71,7 @@ subprocess.run(
     [sys.executable, "<path-to-skill>/scripts/run_evaluate.py",
      "--factor-data", prediction["signals"],
      "--factor-column", "score",
-     "--output-dir", "artifacts/evaluations/" + prediction["run_id"],
+     "--artifacts", "evaluations/" + prediction["run_id"],
      "--operation", "evaluate", "--operation", "check", "--operation", "plot"],
     check=True,
 )

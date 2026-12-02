@@ -34,10 +34,11 @@ def run(config, *, inputs=None):
 
 
 class Workflow:
-    def __init__(self, *, steps, name="workflow"):
+    def __init__(self, *, steps, name="workflow", store=None):
         from factor_protocol.paths import validate_identifier
         self.name = validate_identifier(name, "workflow")
         self.steps = steps
+        self.store = store
         identifiers = [validate_identifier(step["id"], "step") for step in steps]
         if not identifiers or len(set(identifiers)) != len(identifiers):
             raise ValueError("workflow steps must have unique ids")
@@ -50,7 +51,7 @@ class Workflow:
 
     def run(self):
         from .stores import Store
-        store = Store(name=self.name + "_workflow")
+        store = self.store if self.store is not None else Store(name=self.name)
         results = {}
         run_id = store.start({"config": configuration(self), "steps": {}})
         try:

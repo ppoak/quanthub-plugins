@@ -18,6 +18,7 @@ from factor_protocol import (
     FactorCalculateContext,
     FactorStorage,
     call_with_supported_kwargs,
+    resolve_artifacts_root,
     resolve_data_root,
     resolve_factor_data_root,
     resolve_factor_zoo_root,
@@ -570,7 +571,6 @@ def main() -> int:
     )
     parser.add_argument("--memory-limit")
     parser.add_argument("--temp-directory")
-    parser.add_argument("--project-root", default=".")
     parser.add_argument(
         "--require-values",
         action="store_true",
@@ -582,7 +582,7 @@ def main() -> int:
         help="Recover an interrupted dataset replacement and exit.",
     )
     args = parser.parse_args()
-    root = Path(args.project_root).resolve()
+    root = Path.cwd()
     if args.recover_only:
         recover_materialization(
             resolve_factor_data_root(project_root=root, artifacts_root=args.artifacts_root),
@@ -626,19 +626,21 @@ def main() -> int:
         print("Calculate phase: independent sample audit", flush=True)
         command = [sys.executable, str(Path(__file__).resolve().parents[2]
                    / "factor-validate" / "scripts" / "run_validate.py"),
-                   "--project-root", str(root), "--factor-name", args.factor_name,
+                   "--factor-name", args.factor_name,
                    "--data-root", str(resolve_data_root(project_root=root, data_root=args.data_root)),
                    "--artifacts-root", str(path.parent.parent), "--begin", args.begin,
                    "--end", args.end or max((part.name.removeprefix("date=") for part in path.glob("date=*") if part.is_dir()), default=args.begin),
                    "--threads", str(args.threads)]
         for flag, value in (("--factor-zoo-root", args.factor_zoo_root),
-                            ("--output-dir", args.output_dir),
                             ("--memory-limit", args.memory_limit),
                             ("--temp-directory", args.temp_directory)):
             if value is not None:
                 command.extend((flag, str(value)))
+        if args.output_dir is not None:
+            audit_root = resolve_artifacts_root(project_root=root, artifacts_root=args.output_dir)
+            command.extend(("--output-dir", str(audit_root)))
         try:
-            result = subprocess.run(command, check=False)
+            result = subprocess.run(command, cwd=root, check=False)
         except OSError:
             if readme.is_file():
                 update_acceptance(readme, 6, False)

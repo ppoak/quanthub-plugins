@@ -49,7 +49,6 @@ class XueqiuHotRankRow:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fetch Xueqiu hot-rank data into Hive-partitioned parquet.")
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--date", help="Date (YYYY-MM-DD or YYYYMMDD). Defaults to today in the business timezone.")
     parser.add_argument("--data-root", default=configured_data_root("XUEQIU_DATA_ROOT"), help="Data root directory.")
     parser.add_argument("--table-name", default=os.getenv("XUEQIU_HOT_RANK_TABLE", "xueqiu_hot_rank"), help="Output table name.")

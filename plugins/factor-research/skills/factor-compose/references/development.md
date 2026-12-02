@@ -1,6 +1,8 @@
 # 开发说明
 
-通过以下接口编写自己的数据准备、模型和训练流程。业务类放在模块顶层，以便 YAML 导入和模型恢复。
+通过以下接口编写自己的数据准备、模型和训练流程。业务类可定义在模块顶层或其他类中，不要定义在函数内部，以便 YAML 导入和模型恢复。
+
+可导入的模块使用 `module:Class`，嵌套类使用 `module:Outer.Inner`。独立脚本无需创建 `__init__.py`：根目录和子目录的文件都要写 `./`，例如 `./composer.py:Linear`、`./research/scripts/composer.py:Linear`。模型保存后，从同一项目目录恢复，保持原模块可导入、原文件相对路径不变。参见[配置与运行](usage.md#配置与运行)。
 
 | 接口 | 使用方法 |
 | --- | --- |
@@ -29,7 +31,7 @@ Context 提供训练截止时间、有序特征、目标列及可选验证数据
 
 ## 评估评分
 
-将已完成运行返回的 `signals` 目录传给 Factor Evaluate 的 `--factor-data`，评分列使用 `--factor-column score`，用 `--output-dir` 指定评估结果目录。
+将已完成运行返回的 `signals` 目录传给 Factor Evaluate 的 `--factor-data`，评分列使用 `--factor-column score`。要为本次评估单独存放结果，用 `--artifacts <目录>`；该列的结果写入 `<目录>/score/`。
 
 按[使用说明](usage.md#运行评估)设置评估日期和参考因子。训练选参使用当时已知的收益，正式评估使用 Factor Evaluate 指定的价格和持有期。
 

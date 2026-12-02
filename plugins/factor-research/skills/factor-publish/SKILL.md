@@ -25,14 +25,14 @@ uv run --locked python "<path-to-skill>/scripts/run_publish.py" --help
 
 ## 结果与验收
 
-发布以因子包为单位，要求 README 第 4 节第 1–7 项通过，数据身份、验证和评估产物有效。全部声明列各上传 4 份 CSV 和 `overview.png`；`config.json` 保留在本地。
+发布以因子包为单位，要求 README 第 4 节第 1–7 项通过，数据身份、验证和评估产物有效。默认从 `$ARTIFACTS/<factor>/<column>/` 读取每列的 `audit.csv`、`ic.csv`、`returns.csv`、`correlation.csv` 和 `overview.png`；`config.json` 用于本地核验，不上传。若评估显式指定了 `--artifacts <目录>`，发布时用 `--output-dir <同一目录>` 选择该批产物。该参数只改变读取位置；使用其他存储名或直接评分得到的结果不能作为正式因子包发布。
 
 脚本核对远端文件名、大小及可用的内容摘要，再将 README 第 9 节绑定到已上传的 overview PNG，并同步完整 README 与标题。同步核验成功后才将 Release 转正并设为 latest，更新 active schema 并勾选第 8 项；失败以非零状态退出，第 8 项保留为未通过。
 
 Design 创建 prerelease 时同步设计版 README，Publish 同步完成版。发布默认执行 `--operation publish`，同时更新本地图片链接和 Release 说明。仅重同步当前 README 与 Release 标题时运行：
 
 ```sh
-uv run --locked python "<path-to-skill>/scripts/run_publish.py" --project-root . --factor-name <factor_name> --operation readme
+uv run --locked python "<path-to-skill>/scripts/run_publish.py" --factor-name <factor_name> --operation readme
 ```
 
 该操作仅同步 Release 标题与正文，保留本地验收状态；`--dry-run` 只预览。Release 说明直接采用项目中当前因子 README 全文。

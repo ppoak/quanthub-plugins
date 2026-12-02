@@ -3,11 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Sequence
 
+from factor_protocol import resolve_artifacts_root
+
 from .check import (
     EVALUATION_FILES,
     PORTFOLIO_ACCOUNTING,
     check_evaluation_config,
-    evaluation_config,
     read_progress,
 )
 
@@ -18,7 +19,6 @@ from .shared import (
     _parse_memory_bytes,
     _sql_list,
     read_config,
-    resolve_output_root,
 )
 
 
@@ -85,7 +85,12 @@ class _EvaluationStateMixin:
         states = []
         for column in self.factor_columns:
             destination = self.output_root / column
-            config = evaluation_config(read_config(destination / "config.json"))
+            # Committing a column replaces the entire directory; never consume a package or dataset.
+            if destination.is_symlink() or (destination.is_dir() and any(
+                entry.is_symlink() or not entry.is_file() for entry in destination.iterdir()
+            )):
+                raise ValueError(f"evaluation output is not a flat column directory: {destination}")
+            config = read_config(destination / "config.json")
             factor = config.get("factor")
             if factor and (
                 factor.get("name") != self.cfg.factor_name
@@ -95,10 +100,11 @@ class _EvaluationStateMixin:
                 raise ValueError(f"existing results identify another input: {destination}")
             if (self.cfg.factor_name and set(self.tasks) != {"ic", "portfolio", "correlation"}
                     and set(config.get("files", {})) == set(EVALUATION_FILES.values())
-                    and self.output_root == resolve_output_root(
-                        "artifacts/factor_zoo", project_root=self.project_root
-                    ) / self.cfg.factor_name):
-                raise ValueError("single-task evaluation cannot replace a complete package bundle; use --output-dir")
+                    and self.output_root.resolve() == (
+                        resolve_artifacts_root(project_root=self.project_root) / self.cfg.factor_name
+                    ).resolve()):
+                raise ValueError("single-task evaluation cannot replace a complete package bundle; "
+                                 "use --artifacts with a different root")
             defaults = {
                 metric: ("9999-12-31" if metric == "correlation" and not self.reference_factors
                          else self.begin)
@@ -118,7 +124,7 @@ class _EvaluationStateMixin:
         destination = state.output_dir
         config = check_evaluation_config(
             destination, factor_name=self.cfg.factor_name, factor_source=self.cfg.storage_factor_name,
-            factor_data=self.cfg.factor_data, project_root=self.project_root, require_current=True,
+            factor_data=self.cfg.factor_data, project_root=self.project_root,
         )
         if config["parameters"] != self._semantic_parameters():
             raise ValueError(f"evaluation parameters changed: {destination}; rebuild evaluation")

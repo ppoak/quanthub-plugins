@@ -9,12 +9,12 @@ description: 根据报告来源调用对应脚本下载并校验研究报告 PDF
 
 下载发现报告时，生成下载授权需要 OpenSSL 或 Node.js；也可直接使用授权下载地址。
 
-本 skill 根据报告来源选择下载脚本并校验 PDF。下载目录由项目根目录 `.env` 中的 `REPORT_DOWNLOAD_DIR` 配置；命令行 `--output-dir` 可为单次下载指定目录。项目根目录默认为当前目录，可通过 `--project-root` 指定；相对下载目录以该根目录为基准。参数优先级为命令行、进程环境变量、目标项目 `.env`、脚本默认值。
+报告默认保存到当前工作目录下的 `.tmp/reports/`。如需更改，按优先级依次使用 `--output-dir`、进程环境变量 `REPORT_DOWNLOAD_DIR`、当前工作目录 `.env` 中的同名变量。相对路径均以当前工作目录为基准。
 
-在其他项目运行时，例如：
+从其他目录启动时，用 `uv run --directory` 切换到目标项目，并传入脚本的绝对路径：
 
 ```sh
-uv run --locked python "<path-to-skill>/scripts/bigquant_download.py" "<BigQuant URL>" --project-root "<project-root>"
+uv run --directory "<project-root>" --locked python "<path-to-skill>/scripts/bigquant_download.py" "<BigQuant URL>"
 ```
 
 下载脚本按来源保存在 `scripts/` 中。脚本和 CLI 提示使用英文，面向用户的说明使用中文。从项目目录通过 `uv run --locked python` 使用已有环境运行。
@@ -30,7 +30,7 @@ uv run --locked python "<path-to-skill>/scripts/bigquant_download.py" "<BigQuant
 
 ## 下载发现报告
 
-从 `https://www.fxbaogao.com/detail/<id>` 中提取报告 ID。把保存目录设置在项目根目录 `.env`：
+从 `https://www.fxbaogao.com/detail/<id>` 中提取报告 ID。如需自定义保存目录，可在项目根目录的 `.env` 中设置：
 
 ```dotenv
 REPORT_DOWNLOAD_DIR=<下载目录>
@@ -70,8 +70,8 @@ uv run --locked python "<path-to-skill>/scripts/bigquant_download.py" "<BigQuant
 ## 增加下载来源
 
 1. 在 `scripts/` 下为新来源增加 `<provider>_download.py`。
-2. 提供报告 ID 或 URL 参数、来源所需的认证参数，以及 `--project-root` 和 `--output-dir`。
-3. 默认保存目录读取 `REPORT_DOWNLOAD_DIR`，并校验下载内容为 PDF 后再报告成功。
+2. 提供报告 ID 或 URL 参数、来源所需的认证参数，以及单次覆盖下载目录的 `--output-dir`。
+3. 未指定下载目录时使用 `.tmp/reports/`，支持 `REPORT_DOWNLOAD_DIR` 覆盖；校验下载内容为 PDF 后再报告成功。
 4. 在来源表中补充脚本和适用条件。
 5. 使用项目 Python 环境检查脚本语法：
 

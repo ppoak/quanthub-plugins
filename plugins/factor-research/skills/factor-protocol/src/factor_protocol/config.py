@@ -122,7 +122,7 @@ def resolve_data_root(
 
 def resolve_artifacts_root(*, project_root: str | Path, artifacts_root: str | Path | None = None) -> Path:
     if artifacts_root is not None:
-        path = Path(artifacts_root).expanduser()
+        path = Path(artifacts_root)
         return path if path.is_absolute() else Path(project_root).resolve() / path
     return _configured_path(
         "ARTIFACTS",

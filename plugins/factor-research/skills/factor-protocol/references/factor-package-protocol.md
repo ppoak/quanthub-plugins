@@ -14,7 +14,7 @@ $FACTORZOO/<factor_name>/
     └── optional_modules.py
 ```
 
-`README.md` 保存因子研究规格；默认运行入口为 `scripts/main.py`。复杂实现可按职责拆分为同一因子包内的模块，并从 `main.py` 导出稳定接口。运行产物通过 Factor Protocol 的产物接口写入 `$ARTIFACTS/factor_zoo/<factor>/<column>/`。
+`README.md` 保存因子研究规格；默认运行入口为 `scripts/main.py`。复杂实现可按职责拆分为同一因子包内的模块，并从 `main.py` 导出稳定接口。验证审计和评估结果默认共用 `$ARTIFACTS/<factor>/<column>/`；物化因子值仍在 `$ARTIFACTS/factor_data/<factor>/`。
 
 ## 元数据和函数
 
