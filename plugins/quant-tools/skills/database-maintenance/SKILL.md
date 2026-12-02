@@ -46,7 +46,7 @@ uv add -r "<path-to-skill>/requirements/backup.txt"
 uv run --locked python "<path-to-skill>/scripts/fetch_ricequant.py"
 ```
 
-也可用虚拟环境中的 Python，传入 `--project-root <project-root>`。脚本从该目录读取 `.env`，相对路径以该目录为基准。命令行参数优先于对应环境变量；EastMoney、雪球采集和备份的数据目录按 `--data-root`、来源专用目录、`DATA`、默认 `data` 的顺序选取。RiceQuant 依次读取 `DATASET_PATH`、`DATA`、默认 `data`。
+也可先 `cd` 到目标项目，再用虚拟环境中的 Python 运行。脚本以进程当前工作目录为项目根目录，默认从中读取 `.env`，相对路径也以此为基准。命令行参数优先于对应环境变量，进程环境变量优先于 `.env`；EastMoney、雪球采集和备份的数据目录按 `--data-root`、来源专用目录、`DATA`、默认 `data` 的顺序选取。RiceQuant 依次读取 `DATASET_PATH`、`DATA`、默认 `data`。
 
 | 原任务 | 直接执行的脚本及必要参数 |
 | --- | --- |

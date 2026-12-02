@@ -134,7 +134,6 @@ def update_ricequant() -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Download and import RiceQuant data.")
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     return parser.parse_args()
 
 

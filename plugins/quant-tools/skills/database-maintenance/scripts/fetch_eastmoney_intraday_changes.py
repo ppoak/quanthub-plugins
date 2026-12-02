@@ -196,7 +196,6 @@ def merge_duplicate_rows(df: pd.DataFrame) -> pd.DataFrame:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fetch EastMoney intraday stock changes into Hive parquet.")
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--date", help="Trade date (YYYY-MM-DD or YYYYMMDD). Defaults to today in the business timezone.")
     parser.add_argument("--data-root", default=configured_data_root("EASTMONEY_DATA_ROOT"), help="Data root directory.")
     parser.add_argument("--table-name", default=os.getenv("EASTMONEY_INTRADAY_CHANGES_TABLE", DEFAULT_TABLE_NAME), help="Output table name under data root.")

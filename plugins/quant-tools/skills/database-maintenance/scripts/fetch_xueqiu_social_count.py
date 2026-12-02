@@ -40,7 +40,6 @@ class XueqiuSocialCountRow:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Fetch Xueqiu social-count data into Hive-partitioned parquet.")
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--date", help="Date (YYYY-MM-DD or YYYYMMDD). Defaults to today in the business timezone.")
     parser.add_argument("--data-root", default=configured_data_root("XUEQIU_DATA_ROOT"), help="Data root directory.")
     parser.add_argument("--table-name", default=os.getenv("XUEQIU_SOCIAL_COUNT_TABLE", "xueqiu_social_count"), help="Output table name.")

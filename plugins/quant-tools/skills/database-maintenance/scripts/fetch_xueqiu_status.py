@@ -352,7 +352,6 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Fetch Xueqiu per-status comments for a trade date into Hive-partitioned parquet."
     )
-    parser.add_argument("--project-root", default=".", help="Target project directory.")
     parser.add_argument("--date", help="Trade date (YYYY-MM-DD or YYYYMMDD). Defaults to today in the business timezone.")
     parser.add_argument("--data-root", default=configured_data_root("XUEQIU_DATA_ROOT"), help="Data root directory.")
     parser.add_argument("--table-name", default=os.getenv("XUEQIU_STATUS_TABLE", "xueqiu_status"), help="Output table name under data root.")

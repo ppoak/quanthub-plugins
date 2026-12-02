@@ -21,14 +21,10 @@ def load_env_file(path: str | Path) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def configure_project(argv: list[str] | None = None) -> Path:
-    """Load target settings before parsing source options and relative paths."""
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--project-root", default=".")
-    args, _ = parser.parse_known_args(argv)
-    root = Path(args.project_root).expanduser().resolve()
+def configure_project() -> Path:
+    """Load settings from the working directory before parsing source options."""
+    root = Path.cwd()
     load_env_file(root / ".env")
-    os.chdir(root)
     return root
 
 

@@ -64,17 +64,6 @@ def load_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
-def project_root(value: str | Path | None = None) -> Path:
-    return Path(value or Path.cwd()).expanduser().resolve()
-
-
-def resolve_output_dir(value: str, *, root: Path | None = None) -> Path:
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = project_root(root) / path
-    return path.resolve()
-
-
 def http_request(
     url: str,
     *,
@@ -368,12 +357,8 @@ def main(argv: list[str] | None = None) -> int:
         "--auth-url",
         help="Use a ready-made report.fxbaogao.com URL with auth_key.",
     )
-    parser.add_argument("--project-root", default=".", help="Data project root.")
     args = parser.parse_args(argv)
-    root = project_root(args.project_root)
-    if not root.is_dir():
-        parser.error(f"project root does not exist: {root}")
-    settings = load_dotenv(root / ".env")
+    settings = load_dotenv(Path.cwd() / ".env")
     output_dir = (
         args.output_dir
         or os.environ.get("REPORT_DOWNLOAD_DIR")
@@ -390,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     meta = fetch_detail(args.report_id)
-    dest = resolve_output_dir(output_dir, root=root)
+    dest = Path(output_dir).expanduser().resolve()
     dest.mkdir(parents=True, exist_ok=True)
     file_path = dest / output_name(meta["title"], args.report_id)
 
