@@ -349,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "-o",
         "--output-dir",
-        help="Output directory; defaults to REPORT_DOWNLOAD_DIR from .env.",
+        help="Output directory (default: REPORT_DOWNLOAD_DIR or .tmp/reports).",
     )
     parser.add_argument("--user-id")
     parser.add_argument("--user-token")
@@ -363,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
         args.output_dir
         or os.environ.get("REPORT_DOWNLOAD_DIR")
         or settings.get("REPORT_DOWNLOAD_DIR")
-        or "references/report-download"
+        or ".tmp/reports"
     )
     user_id = (
         args.user_id or os.environ.get("FXBG_USER_ID") or settings.get("FXBG_USER_ID")
