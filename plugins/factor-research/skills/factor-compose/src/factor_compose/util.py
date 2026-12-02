@@ -3,8 +3,9 @@ from datetime import date
 import importlib
 import importlib.util
 import inspect
+import keyword
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import numpy as np
 import pandas as pd
 
@@ -12,40 +13,56 @@ import pandas as pd
 _FILE_MODULE = "_factor_compose_file_"
 
 
+def _file_reference(module):
+    if module.startswith(_FILE_MODULE):
+        try:
+            path = bytes.fromhex(module[len(_FILE_MODULE):]).decode("utf-8")
+        except ValueError:
+            return None
+        if path.endswith(".py"):
+            return f"./{path}"
+    return None
+
+
 def location(value):
     cls = value if isinstance(value, type) else type(value)
     if cls.__module__ == "__main__" or "<locals>" in cls.__qualname__:
         raise ValueError("persistent components must be defined in an importable module")
-    module = cls.__module__
-    if module.startswith(_FILE_MODULE):
-        module = bytes.fromhex(module[len(_FILE_MODULE):]).decode("utf-8")
+    module = _file_reference(cls.__module__) or cls.__module__
     return f"{module}:{cls.__qualname__}"
+
+
+def _load_file(reference):
+    relative = reference[2:]
+    if "\\" in relative or PureWindowsPath(relative).anchor or not relative.endswith(".py"):
+        raise ValueError(f"expected a project-relative Python file like ./path/to/file.py: {reference!r}")
+    source = Path(relative).resolve()
+    try:
+        source_name = source.relative_to(Path.cwd()).as_posix()
+    except ValueError:
+        raise ValueError(f"component file must be inside the project: {reference!r}") from None
+    module = _FILE_MODULE + source_name.encode("utf-8").hex()
+    if module not in sys.modules:
+        spec = importlib.util.spec_from_file_location(module, source)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load component file: {source.as_posix()}")
+        value = importlib.util.module_from_spec(spec)
+        sys.modules[module] = value
+        try:
+            spec.loader.exec_module(value)
+        except BaseException:
+            del sys.modules[module]
+            raise
+    return sys.modules[module]
 
 
 def resolve(path):
     module, name = path.rsplit(":", 1)
-    if module.startswith(_FILE_MODULE):
-        module = bytes.fromhex(module[len(_FILE_MODULE):]).decode("utf-8")
-    if module.endswith(".py"):
-        source = Path(module).resolve()
-        try:
-            source_name = source.relative_to(Path.cwd()).as_posix()
-        except ValueError:
-            source_name = source.as_posix()
-        module = _FILE_MODULE + source_name.encode("utf-8").hex()
-        if module not in sys.modules:
-            spec = importlib.util.spec_from_file_location(module, source)
-            if spec is None or spec.loader is None:
-                raise ImportError(f"cannot load component file: {source.as_posix()}")
-            value = importlib.util.module_from_spec(spec)
-            sys.modules[module] = value
-            try:
-                spec.loader.exec_module(value)
-            except BaseException:
-                del sys.modules[module]
-                raise
-        value = sys.modules[module]
+    if module.startswith("./"):
+        value = _load_file(module)
     else:
+        if not all(part.isidentifier() and not keyword.iskeyword(part) for part in module.split(".")):
+            raise ValueError(f"invalid module name {module!r}; use a dotted module name or ./path/to/file.py")
         value = importlib.import_module(module)
     for part in name.split("."):
         value = getattr(value, part)

@@ -2,7 +2,11 @@
 
 ## 配置与运行
 
-业务类放在项目可导入的 Python 模块中。YAML 用 `class: module:Class` 指定类，`params` 传入构造参数，`inputs` 传入 `run()` 参数。`$config` 读取其他配置，`$ref` 读取前面步骤的返回值。
+YAML 的 `class` 用冒号分隔来源和类名。`models.py:Linear` 只导入 Python 模块 `models.py`，导入失败不会改读同名文件。模块名用点分隔，每一段都必须是 Python 标识符，且不能是关键字。
+
+读取项目内的 `.py` 文件必须以 `./` 开头，例如 `./models.py:Linear` 或 `./scripts/composer.py:Models.Linear`（嵌套类）。路径相对于启动命令时的项目目录，而非 YAML 所在目录；不接受绝对路径或反斜杠。原配置中的 `composition_zoo/.../composer.py:Linear` 应改为 `./composition_zoo/.../composer.py:Linear`。
+
+`params` 传入构造参数，`inputs` 传入 `run()` 参数。`$config` 读取其他配置，`$ref` 读取前面步骤的返回值。
 
 ```yaml
 class: factor_compose:Workflow

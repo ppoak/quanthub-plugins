@@ -1,8 +1,8 @@
 # 开发说明
 
-通过以下接口编写自己的数据准备、模型和训练流程。业务类放在模块顶层，以便 YAML 导入和模型恢复。
+通过以下接口编写自己的数据准备、模型和训练流程。业务类可定义在模块顶层或其他类中，不要定义在函数内部，以便 YAML 导入和模型恢复。
 
-YAML 的 `class` 可直接填写 `research/scripts/composer.py:Linear`，路径相对于运行时的项目目录，无需创建 `__init__.py`。已安装模块仍使用 `module:Class`。模型保存后从同一项目目录恢复，保留对应源码文件。
+可导入的模块使用 `module:Class`，嵌套类使用 `module:Outer.Inner`。独立脚本无需创建 `__init__.py`：根目录和子目录的文件都要写 `./`，例如 `./composer.py:Linear`、`./research/scripts/composer.py:Linear`。模型保存后，从同一项目目录恢复，保持原模块可导入、原文件相对路径不变。参见[配置与运行](usage.md#配置与运行)。
 
 | 接口 | 使用方法 |
 | --- | --- |
