@@ -51,7 +51,7 @@ class Workflow:
 
     def run(self):
         from .stores import Store
-        store = self.store if self.store is not None else Store(name=self.name + "_workflow")
+        store = self.store if self.store is not None else Store(name=self.name)
         results = {}
         run_id = store.start({"config": configuration(self), "steps": {}})
         try:

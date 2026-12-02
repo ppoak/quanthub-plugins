@@ -19,6 +19,8 @@ params:
 
 `preprocessor.yaml` 选择数据准备类，`training.yaml` 选择训练 Workflow 和模型。步骤按顺序执行，步骤内的 `params` 覆盖阶段配置的同名参数。`$ref` 可读取结果字段，例如 `{$ref: composed.run_id}`。
 
+未配置 `store` 时，工作流按 `name` 原样保存运行记录。上例写入 `$ARTIFACTS/compositions/example/<run_id>/run.json`；显式配置 `store` 时使用该 Store 的目录。
+
 ```sh
 uv run --locked python -m factor_compose --config config/workflow.yaml
 ```
