@@ -2,17 +2,17 @@
 
 ## 配置与运行
 
-YAML 的 `class` 用冒号分隔来源和类名。`models.py:Linear` 只导入 Python 模块 `models.py`，导入失败不会改读同名文件。模块名用点分隔，每一段都必须是 Python 标识符，且不能是关键字。
+YAML 的 `class` 用冒号分隔来源和类名。`models.py:Linear` 从 Python 模块 `models.py` 导入 `Linear`。模块名用点分隔，每段须是非关键字的 Python 标识符。
 
-读取项目内的 `.py` 文件必须以 `./` 开头，例如 `./models.py:Linear` 或 `./scripts/composer.py:Models.Linear`（嵌套类）。路径相对于启动命令时的项目目录，而非 YAML 所在目录；不接受绝对路径或反斜杠。原配置中的 `composition_zoo/.../composer.py:Linear` 应改为 `./composition_zoo/.../composer.py:Linear`。
+从项目内的 `.py` 文件导入时，路径以 `./` 开头，用 `/` 分隔，相对于启动命令时的项目目录。例如 `./models.py:Linear` 或 `./scripts/composer.py:Models.Linear`（嵌套类）。
 
-`params` 传入构造参数，`inputs` 传入 `run()` 参数。`$config` 读取其他配置。单独运行时，在配置中给出所需输入，例如在训练配置里指定已经准备好的 dataset ID：
+`params` 传入构造参数，`inputs` 传入 `run()` 参数，`$config` 引用其他配置。单独运行训练配置：
 
 ```sh
 uv run --locked python -m factor_compose --config config/training.yaml
 ```
 
-需要先准备数据、再把本次得到的 dataset ID 交给训练时，才使用外层 Workflow。它用 `$ref` 读取前面步骤的返回值，不必手工复制 ID：
+以下 Workflow 先准备数据，再用 `$ref` 将 dataset ID 传给训练步骤：
 
 ```yaml
 class: factor_compose:Workflow
@@ -27,19 +27,15 @@ params:
         dataset: {$ref: prepared}
 ```
 
-`preprocessor.yaml` 选择数据准备类，`training.yaml` 选择训练 Workflow 和模型。步骤按顺序执行，步骤内的 `params` 覆盖阶段配置的同名参数。`$ref` 可读取结果字段，例如 `{$ref: composed.run_id}`。
+步骤的 `params` 覆盖阶段配置中的同名参数。`$ref` 也可读取结果字段，例如 `{$ref: composed.run_id}`。嵌套 Workflow 时，将引用内层结果的 `$ref` 写在使用该结果的阶段配置文件中。
 
-若一步又调用一个 Workflow，引用内层步骤结果的 `$ref` 应写在内层步骤加载的阶段配置文件里；直接写在内层 `steps` 中的引用会先由外层解析。
-
-默认情况下，外层 Workflow 只返回 `results`，不创建自己的 run ID 或 `run.json`。上例中的 `prepared` 是可复用的 dataset ID，`composed.run_id` 才是包含模型和评分的训练运行。多个训练步骤各自保留 run ID，互不覆盖；某一步失败时，后续步骤不会执行，已完成步骤的产物仍在原处。
-
-原先读取顶层 `run_id`、`artifacts` 或 `signals` 的调用方，应改读相应训练步骤的结果。若确实需要单独留存整次编排记录，在外层 `params` 中显式设置 `store: {class: 'factor_compose:Store', params: {name: example}}`，即可保留原有的顶层运行信息和 `$ARTIFACTS/compositions/example/<run_id>/run.json`。这份记录用于查看步骤摘要，评分仍从训练步骤读取。
+要保存步骤摘要，在 Workflow 的 `params` 中设置 `store: {class: 'factor_compose:Store', params: {name: example}}`。摘要写入 `$ARTIFACTS/compositions/example/<run_id>/run.json`。
 
 ```sh
 uv run --locked python -m factor_compose --config config/workflow.yaml
 ```
 
-Python 使用相同配置：
+在 Python 中按步骤 ID 读取训练结果：
 
 ```python
 from factor_compose import run

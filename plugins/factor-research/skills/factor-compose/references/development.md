@@ -8,7 +8,7 @@
 | --- | --- |
 | Preprocessor | 实现 `read()` 读取数据，`transform(frame)` 处理特征和训练目标 |
 | Composer | 实现 `fit(data, context=...)` 训练模型、`predict(data)` 返回评分 |
-| Workflow | 可选的顺序编排，默认不创建运行记录；也可覆盖 `run()` 实现独立训练配置 |
+| Workflow | 按步骤运行配置，或覆盖 `run()` 实现滚动训练和选参 |
 | Store | 保存数据、模型、评分和运行记录 |
 
 ## 准备数据
@@ -25,7 +25,7 @@ Context 提供训练截止时间、有序特征、目标列及可选验证数据
 
 ## 保存与恢复
 
-在实际产出模型或评分的训练步骤调用 `Store.start`，不需要为调用它的外层编排再开一个 run。通过 `save_model` 保存模型及数据集、特征顺序、训练截止日，用 `write_scores` 保存预测，成功后调用 `complete` 并返回 `result(run_id)`；异常时调用 `fail` 记录错误。
+训练开始时调用 `Store.start`。用 `save_model` 保存模型及其数据集 ID、特征顺序和训练截止日，用 `write_scores` 保存评分。成功时调用 `complete` 并返回 `result(run_id)`，失败时调用 `fail` 记录错误。
 
 `load_model` 恢复模型，模型声明的依赖版本需与保存时一致。`workspace` 保留中断的工作目录，成功后清理；`freeze` 可复用检查通过的分区，`resume=False` 重建未完成的数据缓存。训练恢复位置由研究 Workflow 根据模型、评分和设置确认。
 
