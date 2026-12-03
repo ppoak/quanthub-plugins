@@ -2,11 +2,17 @@
 
 ## 配置与运行
 
-YAML 的 `class` 用冒号分隔来源和类名。`models.py:Linear` 只导入 Python 模块 `models.py`，导入失败不会改读同名文件。模块名用点分隔，每一段都必须是 Python 标识符，且不能是关键字。
+YAML 的 `class` 用冒号分隔来源和类名。`models.py:Linear` 从 Python 模块 `models.py` 导入 `Linear`。模块名用点分隔，每段须是非关键字的 Python 标识符。
 
-读取项目内的 `.py` 文件必须以 `./` 开头，例如 `./models.py:Linear` 或 `./scripts/composer.py:Models.Linear`（嵌套类）。路径相对于启动命令时的项目目录，而非 YAML 所在目录；不接受绝对路径或反斜杠。原配置中的 `composition_zoo/.../composer.py:Linear` 应改为 `./composition_zoo/.../composer.py:Linear`。
+从项目内的 `.py` 文件导入时，路径以 `./` 开头，用 `/` 分隔，相对于启动命令时的项目目录。例如 `./models.py:Linear` 或 `./scripts/composer.py:Models.Linear`（嵌套类）。
 
-`params` 传入构造参数，`inputs` 传入 `run()` 参数。`$config` 读取其他配置，`$ref` 读取前面步骤的返回值。
+`params` 传入构造参数，`inputs` 传入 `run()` 参数，`$config` 引用其他配置。单独运行训练配置：
+
+```sh
+uv run --locked python -m factor_compose --config config/training.yaml
+```
+
+以下 Workflow 先准备数据，再用 `$ref` 将 dataset ID 传给训练步骤：
 
 ```yaml
 class: factor_compose:Workflow
@@ -21,15 +27,15 @@ params:
         dataset: {$ref: prepared}
 ```
 
-`preprocessor.yaml` 选择数据准备类，`training.yaml` 选择训练 Workflow 和模型。步骤按顺序执行，步骤内的 `params` 覆盖阶段配置的同名参数。`$ref` 可读取结果字段，例如 `{$ref: composed.run_id}`。
+步骤的 `params` 覆盖阶段配置中的同名参数。`$ref` 也可读取结果字段，例如 `{$ref: composed.run_id}`。嵌套 Workflow 时，将引用内层结果的 `$ref` 写在使用该结果的阶段配置文件中。
 
-未配置 `store` 时，工作流按 `name` 原样保存运行记录。上例写入 `$ARTIFACTS/compositions/example/<run_id>/run.json`；显式配置 `store` 时使用该 Store 的目录。
+要保存步骤摘要，在 Workflow 的 `params` 中设置 `store: {class: 'factor_compose:Store', params: {name: example}}`。摘要写入 `$ARTIFACTS/compositions/example/<run_id>/run.json`。
 
 ```sh
 uv run --locked python -m factor_compose --config config/workflow.yaml
 ```
 
-Python 使用相同配置：
+在 Python 中按步骤 ID 读取训练结果：
 
 ```python
 from factor_compose import run

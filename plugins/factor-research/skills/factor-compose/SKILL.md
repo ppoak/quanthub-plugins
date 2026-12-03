@@ -26,10 +26,12 @@ uv add "factor-protocol @ https://github.com/ppoak/quanthub-plugins/releases/dow
 在目标项目 `.env` 设置 `DATA` 和 `ARTIFACTS`，然后从该项目目录运行：
 
 ```sh
-uv run --locked python -m factor_compose --config config/workflow.yaml
+uv run --locked python -m factor_compose --config config/training.yaml
 ```
 
-`--config` 可以指向数据准备或完整训练流程。终端进度写入标准错误流，标准输出为 JSON 结果，失败返回非零状态。数据准备返回 dataset ID，训练返回运行信息，完整 Workflow 的 `results` 保存各步骤结果。
+`--config` 指向要运行的配置。数据准备返回 dataset ID，训练返回 run ID 和产物路径。Workflow 按顺序运行多个配置，在 `results` 中按步骤 ID 返回结果。
+
+日志写入标准错误流，JSON 结果写入标准输出。运行失败时返回非零状态码。
 
 训练完成后，将返回结果中的 `signals` 目录传给 [Factor Evaluate](../factor-evaluate/SKILL.md)。下方 `<path-to-skill>` 指 Factor Evaluate 的实际安装目录：
 
