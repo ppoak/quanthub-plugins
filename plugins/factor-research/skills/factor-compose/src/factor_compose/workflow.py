@@ -50,10 +50,9 @@ class Workflow:
         return parameters(self)
 
     def run(self):
-        from .stores import Store
-        store = self.store if self.store is not None else Store(name=self.name)
+        store = self.store
         results = {}
-        run_id = store.start({"config": configuration(self), "steps": {}})
+        run_id = store.start({"config": configuration(self), "steps": {}}) if store is not None else None
         try:
             for index, step in enumerate(self.steps, 1):
                 started = perf_counter()
@@ -64,11 +63,15 @@ class Workflow:
                 results[step["id"]] = run(
                     _references(spec, results), inputs=_references(step.get("inputs", {}), results)
                 )
-                store.update(run_id, steps={key: summary(value) for key, value in results.items()})
+                if store is not None:
+                    store.update(run_id, steps={key: summary(value) for key, value in results.items()})
                 logger.info("Workflow %s: step %s completed | elapsed=%.1fs",
                             self.name, step["id"], perf_counter() - started)
+            if store is None:
+                return {"results": results}
             store.complete(run_id)
         except Exception as error:
-            store.fail(run_id, error)
+            if store is not None:
+                store.fail(run_id, error)
             raise
         return {**store.result(run_id), "results": results}
