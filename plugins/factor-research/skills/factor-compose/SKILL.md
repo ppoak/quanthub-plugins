@@ -29,7 +29,9 @@ uv add "factor-protocol @ https://github.com/ppoak/quanthub-plugins/releases/dow
 uv run --locked python -m factor_compose --config config/workflow.yaml
 ```
 
-`--config` 可以指向数据准备或完整训练流程。终端进度写入标准错误流，标准输出为 JSON 结果，失败返回非零状态。数据准备返回 dataset ID，训练返回运行信息，完整 Workflow 的 `results` 保存各步骤结果。
+`--config` 可以指向数据准备或完整训练流程。数据准备返回 dataset ID，训练返回运行信息，完整 Workflow 的 `results` 保存各步骤结果。
+
+CLI 在配置开始、完成、失败或取消时写日志，Workflow 也记录步骤的开始与完成；等待期间不输出定时日志。日志写入标准错误流，标准输出为 JSON 结果，失败返回非零状态。
 
 训练完成后，将返回结果中的 `signals` 目录传给 [Factor Evaluate](../factor-evaluate/SKILL.md)。下方 `<path-to-skill>` 指 Factor Evaluate 的实际安装目录：
 
