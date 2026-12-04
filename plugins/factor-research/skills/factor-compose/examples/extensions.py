@@ -1,8 +1,12 @@
 """Custom source, model and orchestration examples."""
+from pathlib import Path
 import duckdb
 import numpy as np
 import pandas as pd
 from factor_compose import Preprocessor, Composer, Workflow, Store, Context
+from factor_compose import recovery
+from factor_compose.composer import signals
+from factor_compose.stores import _versions, file_digest
 
 
 class Market(Preprocessor):
@@ -14,6 +18,9 @@ class Market(Preprocessor):
     def read(self):
         with duckdb.connect(config={"threads": 1, "memory_limit": "256MB"}) as connection:
             return connection.execute("SELECT * FROM read_csv(?, types={'code': 'VARCHAR'})", [self.source]).df()
+
+    def resume_identity(self):
+        return {"source": file_digest(Path(self.source))}
 
     def transform(self, frame):
         frame["date"] = pd.to_datetime(frame["date"])
@@ -39,26 +46,92 @@ class Market(Preprocessor):
         definition = {"name": self.name, "features": list(self.features), "begin": str(frame.date.min().date()),
                       "end": str(frame.date.max().date()), "horizon_days": self.horizon, "execution_lag_days": self.lag}
         metadata = {"label": {"horizon_days": self.horizon, "execution_lag_days": self.lag}}
-        return Store(project_root=self.project_root).freeze(definition, [frame], features=self.features, metadata=metadata)
+        return self.freeze_frame(frame, definition, metadata=metadata)
 
 
 class Study(Workflow):
-    def __init__(self, *, preprocessor, composer, as_of, name="example"):
+    def __init__(self, *, composer, as_of, preprocessor=None, name="example", project_root="."):
         self.preprocessor, self.composer = preprocessor, composer
-        self.as_of, self.name = as_of, name
+        self.as_of, self.name, self.project_root = as_of, name, project_root
 
-    def run(self):
-        dataset = self.preprocessor.run()
-        store = Store(name=self.name, project_root=self.preprocessor.project_root)
+    def _data(self, store, dataset):
         record = store.dataset_manifest(dataset)
         data, cutoff = store.read_dataset(dataset, record=record), pd.Timestamp(self.as_of)
-        train = self.preprocessor.labeled(data.loc[data.date < cutoff], cutoff, strict=True)
+        label = self.preprocessor.labeled if self.preprocessor is not None else Preprocessor.labeled
+        train = label(data.loc[data.date < cutoff], cutoff, strict=True)
         test = data.loc[data.date >= cutoff].reset_index(drop=True)
+        return train, test, Context(cutoff, tuple(record["columns"]))
+
+    def _inputs(self, store, dataset):
+        source = recovery.input_proof(self.preprocessor) if self.preprocessor else recovery.dataset_proof(store, dataset)
+        model = recovery.input_proof(self.composer)
+        return {"source": source, "model": model, "versions": _versions(self.composer.dependencies())}
+
+    def _resume_run(self, store, dataset, request):
+        with recovery.session(store, request, {"workflow": self}) as record:
+            run_id = record["run_id"]
+            inputs = self._inputs(store, dataset)
+            saved = record["checkpoints"].get("data")
+            if saved is not None and saved["inputs"] != inputs:
+                raise recovery.RecoveryError("Study inputs changed")
+            if saved is None or "dataset" not in saved:
+                if record["status"] == "complete":
+                    raise recovery.RecoveryError("complete run is missing its dataset checkpoint")
+                recovery.checkpoint(store, record, "data", {"inputs": inputs})
+                prepared = self.preprocessor.run() if self.preprocessor else dataset
+                proof = recovery.dataset_proof(store, prepared)
+                recovery.stable_inputs(store, record, inputs, self._inputs(store, dataset))
+                recovery.checkpoint(store, record, "data", {"inputs": inputs, "dataset": proof})
+                store.update(run_id, dataset_id=prepared)
+            else:
+                proof = saved["dataset"]
+                prepared = proof["dataset_id"]
+                if recovery.dataset_proof(store, prepared) != proof:
+                    raise recovery.RecoveryError("prepared dataset changed")
+            if record["status"] == "complete":
+                return store.result(run_id)
+
+            train, test, context = self._data(store, prepared)
+            fold_id = "fold_0000"
+            metadata = {**proof, "features": list(context.features), "as_of": context.as_of.isoformat()}
+            fold = record["folds"].get(fold_id)
+            model = None
+            try:
+                if fold is not None:
+                    if any(fold.get(key) != value for key, value in metadata.items()):
+                        raise recovery.RecoveryError("saved model inputs changed")
+                    model = store.load_model(run_id, fold_id, allow_incomplete=True, finish_pending=True)["model"]
+                else:
+                    model = self.composer.configure({})
+                    model.fit(train, context=context)
+                    store.save_model(run_id, fold_id, model, metadata=metadata)
+                saved = record["checkpoints"].get("scores")
+                if saved is None:
+                    scores = signals(model.predict(test), test)
+                    saved = recovery.write_scores(store, record, scores)
+                    recovery.checkpoint(store, record, "scores", saved)
+                else:
+                    recovery.verify_inventory(store.paths(run_id)[1], saved, exclude=())
+                recovery.stable_inputs(store, record, inputs, self._inputs(store, dataset))
+                store.complete(run_id)
+            finally:
+                if model is not None:
+                    model.close()
+            return store.result(run_id)
+
+    def run(self, *, dataset=None, _resume=None):
+        if (dataset is None) == (self.preprocessor is None):
+            raise ValueError("Study requires either a preprocessor or a frozen dataset")
+        store = Store(name=self.name, project_root=self.preprocessor.project_root if self.preprocessor else self.project_root)
+        if _resume is not None:
+            return self._resume_run(store, dataset, _resume)
+        dataset = self.preprocessor.run() if self.preprocessor else dataset
+        train, test, context = self._data(store, dataset)
         run_id = store.start({"workflow": self, "dataset_id": dataset})
         model = self.composer.configure({})
         try:
-            model.fit(train, context=Context(cutoff, tuple(record["columns"])))
-            metadata = {"dataset_id": dataset, "features": record["columns"], "as_of": cutoff.isoformat()}
+            model.fit(train, context=context)
+            metadata = {"dataset_id": dataset, "features": list(context.features), "as_of": context.as_of.isoformat()}
             store.save_model(run_id, "fold_0000", model, metadata=metadata)
             store.write_scores(run_id, model.predict(test))
             store.complete(run_id)
@@ -72,6 +145,9 @@ class Study(Workflow):
 
 
 class LeastSquares(Composer):
+    def resume_identity(self):
+        return {}
+
     def fit(self, data, *, context):
         self.features_ = tuple(context.features)
         self.as_of_ = pd.Timestamp(context.as_of)

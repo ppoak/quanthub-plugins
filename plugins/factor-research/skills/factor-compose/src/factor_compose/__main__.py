@@ -10,13 +10,14 @@ from factor_compose.util import summary
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
+    parser.add_argument("--resume", metavar="auto|RUN_ID")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         datefmt="%H:%M:%S")
     started = perf_counter()
     logging.info("Starting configuration: %s", args.config)
     try:
-        result = run(args.config)
+        result = run(args.config, resume=args.resume)
     except KeyboardInterrupt:
         logging.warning("Cancelled | elapsed=%.1fs", perf_counter() - started)
         return 130

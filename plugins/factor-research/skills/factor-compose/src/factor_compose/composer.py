@@ -47,6 +47,10 @@ class Composer(ABC):
     def dependencies(self):
         return self.libraries
 
+    def resume_identity(self) -> dict | None:
+        """Return external input versions, or None if those cannot be verified."""
+        return None
+
     def configure(self, params):
         model = deepcopy(self)
         for key, value in params.items():

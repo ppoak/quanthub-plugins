@@ -31,6 +31,8 @@ uv run --locked python -m factor_compose --config config/training.yaml
 
 `--config` 指向要运行的配置。数据准备返回 dataset ID，训练返回 run ID 和产物路径。Workflow 按顺序运行多个配置，在 `results` 中按步骤 ID 返回结果。
 
+需要断点续跑时，在原命令后加 `--resume auto`，中断后重发同一条命令。YAML 不用新增字段；不加参数仍开始新运行。支持的入口和接回指定运行的方法见[断点续跑](references/usage.md#断点续跑)。
+
 日志写入标准错误流，JSON 结果写入标准输出。运行失败时返回非零状态码。
 
 训练完成后，将返回结果中的 `signals` 目录传给 [Factor Evaluate](../factor-evaluate/SKILL.md)。下方 `<path-to-skill>` 指 Factor Evaluate 的实际安装目录：
@@ -63,6 +65,6 @@ subprocess.run([
 
 - 配置类无法导入：检查 `class` 中的模块名、类名和当前项目目录。
 - 数据列、日期或评分重复：检查数据准备结果，按 `date, code` 定位重复或缺失记录。
-- 运行未完成或文件检查失败：核对 run ID 和项目目录，从有效断点恢复训练，或重新生成结果。
+- 运行未完成：核对项目目录、`ARTIFACTS` 和 run ID，再继续同一运行。文件校验不通过时不要复用该断点。
 - 模型加载失败：使用训练时的依赖版本，并确认模型类仍可导入。
 - 评估失败：检查评估日期、行情、行业和参考因子，按 [Factor Evaluate 问题处理](../factor-evaluate/SKILL.md#问题处理)排查。

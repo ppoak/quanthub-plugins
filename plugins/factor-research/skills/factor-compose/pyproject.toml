@@ -1,6 +1,6 @@
 [project]
 name = "factor-compose"
-version = "0.1.2"
+version = "0.1.3"
 description = "Factor preprocessing, composition and standard factor handoff."
 requires-python = ">=3.12"
 dependencies = [

@@ -44,6 +44,20 @@ result = run("config/workflow.yaml")
 prediction = result["results"]["composed"]
 ```
 
+## 断点续跑
+
+从同一个项目目录启动，保持 `ARTIFACTS` 不变：
+
+```sh
+uv run --locked python -m factor_compose --config config/workflow.yaml --resume auto
+```
+
+中断后重发同一命令。有唯一匹配的未完成运行时，插件接回原 `run_id`；没有未完成运行则新建。有多个匹配项时用 `--resume <run_id>` 选一个。能找到旧运行但配置、代码或输入版本对不上时，会报错，不接用旧成果。想另开一次实验就不传 `--resume`。
+
+已有 YAML 无需修改。标准 Workflow 用原有 Store；没配置 Store 时，续跑模式按工作流名称保存进度。自定义训练流程需支持断点；仓内 `Study` 示例可恢复已保存的模型，并重做未完成的评分。训练中途没有模型检查点时，重训未完成的这一折。
+
+Python 可用 `run("config/workflow.yaml", resume="auto")`，或把 `resume` 设为要接回的运行编号。
+
 ## 保存评分
 
 训练流程使用 Store 保存结果：
