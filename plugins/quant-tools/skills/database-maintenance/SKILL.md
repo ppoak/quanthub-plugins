@@ -5,7 +5,7 @@ description: 使用一次性脚本采集、写入和备份量化研究数据。
 
 # 数据库维护
 
-本 Skill 提供上游行情、财务、行业和社交数据的采集、规范化、分区写入与备份。每个脚本独立运行一次后退出，不在插件内配置或启动定时任务。
+采集、规范化并按分区保存行情、财务、行业及社交数据。脚本按次执行，可由外部调度器编排。
 
 `<path-to-skill>` 指本 Skill 的安装目录。复用项目已有的 Python 3.12+ 环境；缺少所需库时，在已有 uv 项目目录安装：
 
@@ -20,9 +20,9 @@ uv add -r "<path-to-skill>/requirements/ricequant.txt"
 uv add -r "<path-to-skill>/requirements/backup.txt"
 ```
 
-两条命令分别用于 RiceQuant 和 Hugging Face 备份。RiceQuant 还需本机 Chrome、账号和服务器 notebook。无需重新下载插件或创建环境。
+两条命令分别用于 RiceQuant 和 Hugging Face 备份。RiceQuant 还需本机 Chrome、账号和服务器 notebook。
 
-从[配置示例](assets/.env.example)将所需项补充到目标项目的 `.env`。原有凭据、数据路径和来源采集参数继续使用；运行时间、星期和任务启用列表不再由本 Skill 读取。
+按[配置示例](assets/.env.example)设置目标项目 `.env` 中的凭据、数据路径和采集参数。
 
 ## 参考资料
 
@@ -48,7 +48,7 @@ uv run --locked python "<path-to-skill>/scripts/fetch_ricequant.py"
 
 也可先 `cd` 到目标项目，再用虚拟环境中的 Python 运行。脚本以进程当前工作目录为项目根目录，默认从中读取 `.env`，相对路径也以此为基准。命令行参数优先于对应环境变量，进程环境变量优先于 `.env`；EastMoney、雪球采集和备份的数据目录按 `--data-root`、来源专用目录、`DATA`、默认 `data` 的顺序选取。RiceQuant 依次读取 `DATASET_PATH`、`DATA`、默认 `data`。
 
-| 原任务 | 直接执行的脚本及必要参数 |
+| 任务 | 脚本及必要参数 |
 | --- | --- |
 | `eastmoney_intraday_changes` | `scripts/fetch_eastmoney_intraday_changes.py` |
 | `eastmoney_stock_sentiment` | `scripts/fetch_eastmoney_stock_sentiment.py` |
@@ -62,7 +62,7 @@ uv run --locked python "<path-to-skill>/scripts/fetch_ricequant.py"
 
 六个 EastMoney 和雪球采集脚本省略 `--date` 时，使用 `DATABASE_MAINTENANCE_TIMEZONE`（默认 `Asia/Shanghai`）下的启动日。调度时应固定计划业务日，检查和采集都传同一个 `--date YYYY-MM-DD`，重试时不按当前时间重算。只有来源能返回并核实目标日的数据才可跨日补采；对实时异动、热榜等快照，错过采集窗口应报告漏跑，不把当前快照写入历史分区。RiceQuant 不接受 `--date`，须核对导出包的实际日期。
 
-## Hermes 调度迁移
+## Hermes 调度
 
 - 在部署机上为目标 profile 准备启动脚本，再由 Hermes 用 `--no-agent --script` 启动，见[启动脚本与调度示例](references/hermes-deployment.md)。运行时间、交易日检查、任务先后、整项重跑、日志收集和结果投递由外部编排负责。
 - 在东财盘中异动、雪球组合调仓和 RiceQuant 前，用项目 Python 执行 `scripts/check_trading_day.py --date YYYY-MM-DD`。它读取本地安装的上交所（XSHG）日历：退出码 `0` 才继续，`1` 表示休市，正常跳过；`2` 表示参数错误、依赖缺失或日历不可用，停止并报错。覆盖期外应更新日历依赖，不得按周一至周五猜测。

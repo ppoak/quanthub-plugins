@@ -23,7 +23,7 @@
 | `RICEQUANT_HEADLESS` | 默认 `0`；设为 `1` 使用无头 Chrome。 |
 
 
-浏览器后端使用本机安装的 Chrome。默认无需手工安装 ChromeDriver；首次启动需要联网准备驱动，后续复用缓存。Chrome 更新后自动匹配驱动；显式指定 `CHROME_DRIVER_PATH` 时需自行保持版本匹配。旧 `EDGE_DRIVER_PATH` 不再被 RiceQuant 读取。
+使用本机 Chrome。Selenium Manager 联网下载并缓存匹配的驱动；指定 `CHROME_DRIVER_PATH` 时，请选择与 Chrome 匹配的版本。
 
 也可先通过命令行准备驱动，无安装界面：
 

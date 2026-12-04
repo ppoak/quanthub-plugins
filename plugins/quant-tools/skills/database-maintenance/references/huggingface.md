@@ -48,7 +48,7 @@ tables/quotes_min/date=2026-06-05/<part>.parquet
 tables/xueqiu_status/date=2026-06-02/part_0000.parquet
 ```
 
-同步默认保留仅存在于远端的对象，旧配置 `HUGGINGFACE_BACKUP_DELETE_REMOTE_EXTRA` 不再生效。只有在本次命令中显式传入 `--delete-remote-extra` 才会清理。先用 `--dry-run --delete-remote-extra` 核对删除清单，确认本地历史分区完整后再正式执行。
+同步默认保留仅存在于远端的对象。清理时使用 `--delete-remote-extra`；先用 `--dry-run --delete-remote-extra` 核对删除范围和本地分区，再正式执行。
 
 ## 环境配置
 

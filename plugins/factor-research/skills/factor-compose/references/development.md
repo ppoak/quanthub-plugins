@@ -1,8 +1,6 @@
 # 开发说明
 
-通过以下接口编写自己的数据准备、模型和训练流程。业务类可定义在模块顶层或其他类中，不要定义在函数内部，以便 YAML 导入和模型恢复。
-
-可导入的模块使用 `module:Class`，嵌套类使用 `module:Outer.Inner`。独立脚本无需创建 `__init__.py`：根目录和子目录的文件都要写 `./`，例如 `./composer.py:Linear`、`./research/scripts/composer.py:Linear`。模型保存后，从同一项目目录恢复，保持原模块可导入、原文件相对路径不变。参见[配置与运行](usage.md#配置与运行)。
+将业务类定义在可导入的模块或类中，按[配置与运行](usage.md#配置与运行)的格式引用。
 
 | 接口 | 使用方法 |
 | --- | --- |
@@ -13,30 +11,22 @@
 
 ## 准备数据
 
-Preprocessor 默认依次读取、处理、保存数据，返回 dataset ID。数据以日度 `date` 和字符串 `code` 确定每条记录，特征顺序由 `features` 指定，训练目标及其可知日期默认使用 `ret`、`exit_date`。
+`Preprocessor.run()` 默认整表读取、转换并冻结数据，返回数据集 ID。每个日度 `date` 和字符串 `code` 组合唯一；`features` 指定特征顺序，`ret` 和 `exit_date` 分别是默认训练标签及其可知日期。
 
-需要分批或保存处理状态时，覆盖 `run()`，向 `Store.freeze` 传入数据批次、特征列、状态和诊断表。`read_dataset` 按日期和特征读取数据，`scan_dataset` 供 DuckDB 查询，`load_preprocessor` 恢复已保存的处理状态。滚动特征需读取足够的预热历史。
+分批计算时，在 `run()` 中调用 `Store.freeze`，传入 `batch_plan`（批次 ID 到交易日列表）、`produce(batch_id)` 和 `identify_inputs()`。输入版本应覆盖源文件内容、额外代码依赖和计算参数。Store 校验生产函数和已保存的分区，只调用缺失批次，并用全部批次生成清单。每批保留完整横截面和所需的预热数据。
 
-想在重启时跳过已算批次，给 `Store.freeze` 传 `batch_plan`（批次 ID 对应完整交易日列表）、`produce(batch_id)` 和 `identify_inputs()`。后者返回可验证的输入版本，例如实际源文件的内容哈希；若计算依赖其他代码文件或闭包参数，也要纳入版本。Store 会校验生产函数的源文件，只调用缺少的批次，用全部已验证批次生成清单。业务应保留每个交易日的完整横截面和所需预热；依赖整段历史的变换不用强行分批。
+用 `read_dataset` 按日期和特征读回数据，或用 `scan_dataset` 在 DuckDB 中查询；用 `load_preprocessor` 读取保存的处理状态。
 
 ## 训练与预测
 
-Context 提供训练截止时间、有序特征、目标列及可选验证数据、权重和随机种子。`fit` 只使用截止时已知的数据；`Preprocessor.labeled` 按收益可知日期筛选训练样本，`strict=True` 排除截止日当天才兑现的收益。
+`Context` 提供训练截止日、有序特征、目标列及可选的验证数据、权重和随机种子。训练和选参只使用当时可见的特征与已兑现收益。用 `Preprocessor.labeled` 筛选标签；`strict=True` 仅保留截止日前已兑现的收益。
 
-`predict` 返回输入的全部 `date, code` 及 `score`，保持键一致，缺失评分保留。多模型组合可在 Composer 中实现；训练 Workflow 负责窗口、选参及重新训练。
+`predict` 为输入的每个 `date, code` 返回一条评分。`score` 为有限数值或空值。
 
 ## 保存与恢复
 
-训练开始时调用 `Store.start`。用 `save_model` 保存模型及其数据集 ID、特征顺序和训练截止日，用 `write_scores` 保存评分。成功时调用 `complete` 并返回 `result(run_id)`，失败时调用 `fail` 记录错误。
+用 `Store.start` 创建运行，`save_model` 保存模型及数据集 ID、特征顺序和训练截止日，`write_scores` 保存评分。成功时调用 `complete` 并返回 `result(run_id)`；失败时用 `fail` 记录原因。
 
-`load_model` 恢复模型，模型声明的依赖版本需与保存时一致。`workspace` 保留中断的工作目录，成功后清理；`freeze` 可复用检查通过的分区，`resume=False` 重建未完成的数据缓存。训练恢复位置由研究 Workflow 根据模型、评分和设置确认。
+在 `Preprocessor` 和 `Composer` 中实现 `resume_identity()`：有外部输入时返回可校验的版本字典，无外部输入时返回 `{}`，无法验证时返回 `None`。运行期间保持输入稳定。恢复模型时使用可信产物和匹配的依赖版本。
 
-自定义 `Preprocessor` 或 `Composer` 用 `resume_identity()` 声明框架看不到的输入版本：有外部输入就返回可校验的版本字典，确认没有外部输入时返回 `{}`，无法核对时返回 `None`。不用在 YAML 重新填写业务已经掌握的路径。数据只读已校验的冻结版本时，可由训练流程直接校验其清单和文件。输入在执行期间应保持不变。只从可信研究项目的本地产物恢复模型。
-
-## 评估评分
-
-将已完成运行返回的 `signals` 目录传给 Factor Evaluate 的 `--factor-data`，评分列使用 `--factor-column score`。要为本次评估单独存放结果，用 `--artifacts <目录>`；该列的结果写入 `<目录>/score/`。
-
-按[使用说明](usage.md#运行评估)设置评估日期和参考因子。训练选参使用当时已知的收益，正式评估使用 Factor Evaluate 指定的价格和持有期。
-
-完整实现见[扩展示例](../examples/extensions.py)，可运行[合成示例](../examples/workflow.py)查看训练和评分保存的调用顺序。
+业务流程定义保存时机和恢复粒度。参阅[扩展示例](../examples/extensions.py)的 `Study`，或运行[合成示例](../examples/workflow.py)查看数据、模型和评分的交接。

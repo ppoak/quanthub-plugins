@@ -10,7 +10,7 @@
 
 ## 安装插件
 
-准备 Git 和 Codex CLI，在[发布列表](https://github.com/ppoak/quanthub-plugins/releases)中选择插件版本。标签统一使用 `对象名@版本号`，例如 `factor-research@0.1.0`，不加 `v`。示例名称不代表该版本已经发布。
+准备 Git 和 Codex CLI，在[发布列表](https://github.com/ppoak/quanthub-plugins/releases)中选择插件，使用对应的 `插件名@版本号` 标签。
 
 `<plugin-name>` 可填 `quant-tools`、`factor-research` 或 `strategy-lab`，`<plugin-version>` 填它的发布版本。以下命令可用于 Windows PowerShell、Linux 和 macOS：
 
@@ -27,11 +27,7 @@ codex plugin add "<plugin-name>@quanthub"
 
 把所需配置补充到自己项目的 `.env`，保留已有设置。数据、研究代码和运行结果也保存在自己的项目中。
 
-插件与 Python 包分别维护版本。Skill 文档或脚本变化时更新所属插件；Python 包内容变化时，更新该包和所属插件。未变化的包继续使用原版本。
-
-Python 包从各自 Release 的 wheel 附件安装，例如 `factor-protocol@0.1.0`。各 Skill 提供安装命令，包版本按对应发布说明选择，不必与插件版本相同。安装前确认所选版本已有对应标签和 wheel 附件。
-
-修改代码或依赖时，在对应 Skill 中维护和检查。发布时为合并后的版本创建新标签，已有标签保持不变。
+Python 包从各自 Release 的 wheel 附件安装。按 Skill 的安装说明选择包版本；插件版本和包版本分别编号。
 
 ## 许可证
 
