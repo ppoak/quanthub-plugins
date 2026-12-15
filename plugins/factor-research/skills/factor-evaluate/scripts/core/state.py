@@ -7,7 +7,6 @@ from factor_protocol import resolve_artifacts_root
 
 from .check import (
     EVALUATION_FILES,
-    PORTFOLIO_ACCOUNTING,
     check_evaluation_config,
     read_progress,
 )
@@ -76,7 +75,6 @@ class _EvaluationStateMixin:
     def _semantic_parameters(self) -> dict[str, Any]:
         return {
             "begin": self.begin,
-            "portfolio_accounting": PORTFOLIO_ACCOUNTING,
             "horizon_days": self.cfg.horizon_days,
             "execution_lag_days": self.cfg.execution_lag_days,
             "price_col": self.cfg.price_col,

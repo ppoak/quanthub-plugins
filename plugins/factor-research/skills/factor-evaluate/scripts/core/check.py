@@ -42,12 +42,12 @@ RETURNS_COLUMNS = (
     "top_observations",
     *BLOCKED_RATIO_COLUMNS,
 )
-PORTFOLIO_ACCOUNTING = "computed_signal_v4"
+
 PROGRESS_FILE = "evaluation_progress.json"
 PARAMETERS = {
     "begin", "train_end", "validation_end", "horizon_days", "execution_lag_days",
     "price_col", "quantiles", "top_percentile", "rolling_mean_days", "industry_level",
-    "direction", "reference_factors", "portfolio_accounting",
+    "direction", "reference_factors",
 }
 
 
@@ -115,8 +115,6 @@ def check_evaluation_config(
     parameters = config.get("parameters")
     if not isinstance(parameters, Mapping) or set(parameters) != PARAMETERS:
         raise ValueError(f"invalid evaluation parameters: {column_dir}")
-    if parameters["portfolio_accounting"] != PORTFOLIO_ACCOUNTING:
-        raise ValueError(f"portfolio accounting changed: {column_dir}; rebuild evaluation")
     read_progress(column_dir, config)
     if parameters["direction"] not in {"positive", "negative", "auto"}:
         raise ValueError(f"invalid evaluation direction: {column_dir}")
