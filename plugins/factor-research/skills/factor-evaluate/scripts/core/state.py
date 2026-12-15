@@ -47,7 +47,9 @@ class _EvaluationStateMixin:
         }
         required = {"date", "code", "close", "total_shares"}
         if settled:
-            required.update((self.cfg.price_col, "st", "suspended", "limit_up_post", "limit_down_post", "volume"))
+            required.update((self.cfg.price_col, "st", "suspended", "limit_up_post", "limit_down_post"))
+            if self.cfg.price_col != "open_post":
+                required.add("volume")
         missing = sorted(required - columns)
         if missing:
             raise ValueError(

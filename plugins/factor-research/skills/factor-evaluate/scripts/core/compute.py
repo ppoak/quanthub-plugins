@@ -127,7 +127,7 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                 CAST(limit_down_post AS DOUBLE) AS limit_down,
                 CAST(st AS BOOLEAN) AS st,
                 CAST(suspended AS BOOLEAN) AS suspended,
-                CAST(volume AS DOUBLE) AS volume,
+                {self._volume_ok_sql()} AS volume_ok,
         """ if include_execution else ""
         self._drop_temp_relations("_evaluation_quotes")
         self.storage.execute(
@@ -208,13 +208,13 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                     (
                         entry.st IS FALSE AND entry.suspended IS FALSE
                         AND isfinite(entry.price) AND entry.price > 0.0
-                        AND isfinite(entry.volume) AND entry.volume > 0.0
+                        AND entry.volume_ok
                         AND isfinite(entry.limit_up) AND entry.price < entry.limit_up
                     ) IS NOT TRUE AS buy_blocked,
                     (
                         exit.suspended IS FALSE
                         AND isfinite(exit.price) AND exit.price > 0.0
-                        AND isfinite(exit.volume) AND exit.volume > 0.0
+                        AND exit.volume_ok
                         AND isfinite(exit.limit_down) AND exit.price > exit.limit_down
                     ) IS NOT TRUE AS sell_blocked,
                     -- IC retains its original eligibility, independent of portfolio fills.

@@ -5,6 +5,11 @@ from .shared import TRANSACTION_COST
 
 class _PortfolioMixin:
 
+    def _volume_ok_sql(self) -> str:
+        if self.cfg.price_col == "open_post":
+            return "TRUE"
+        return "isfinite(CAST(volume AS DOUBLE)) AND CAST(volume AS DOUBLE) > 0.0"
+
     def _create_position_tables(self) -> None:
         self.storage.execute(
             """
@@ -205,7 +210,7 @@ class _PortfolioMixin:
             prices = f"""(
                 SELECT CAST(date AS DATE) AS date, CAST(code AS VARCHAR) AS code,
                        CAST({price} AS DOUBLE) AS price, CAST(limit_down_post AS DOUBLE) AS limit_down,
-                       CAST(suspended AS BOOLEAN) AS suspended, CAST(volume AS DOUBLE) AS volume
+                       CAST(suspended AS BOOLEAN) AS suspended, {self._volume_ok_sql()} AS volume_ok
                 FROM {source}
             )"""
         self.storage.execute(
@@ -234,7 +239,7 @@ class _PortfolioMixin:
             prices AS (
                 SELECT date, code, price,
                        COALESCE(suspended IS FALSE AND price > limit_down AND isfinite(limit_down)
-                           AND volume > 0.0 AND isfinite(volume), FALSE) AS can_sell
+                           AND volume_ok, FALSE) AS can_sell
                 FROM {prices}
                 SEMI JOIN (SELECT DISTINCT code FROM marks) USING (code)
                 WHERE date BETWEEN CAST({low} AS DATE) AND CAST({high} AS DATE)
