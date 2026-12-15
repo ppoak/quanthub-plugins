@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 from .shared import (
-    FactorPath,
     Sequence,
-    TRANSACTION_COST,
     _STAGE_TABLE_DEFINITIONS,
-    _chunks,
     _is_oom,
     _sql_list,
     duckdb,
@@ -75,17 +72,24 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
             )
 
     def _drop_temp_relations(self, *relations: str) -> None:
-        """Drop temporary tables or views without making cleanup fragile."""
+        """Resolve relation types before dropping; a type error aborts the transaction."""
 
+        if not relations:
+            return
+        names = _sql_list(self.storage, relations)
+        kinds = dict(self.storage.execute(
+            f"""
+            SELECT table_name, 'TABLE' FROM duckdb_tables()
+            WHERE temporary AND schema_name = 'main' AND table_name IN ({names})
+            UNION ALL
+            SELECT view_name, 'VIEW' FROM duckdb_views()
+            WHERE temporary AND schema_name = 'main' AND view_name IN ({names})
+            """
+        ).fetchall())
         for relation in relations:
-            try:
-                self.storage.execute(f"DROP VIEW IF EXISTS {relation}")
-            except duckdb.Error:
-                pass
-            try:
-                self.storage.execute(f"DROP TABLE IF EXISTS {relation}")
-            except duckdb.Error:
-                pass
+            if relation in kinds:
+                name = self.storage.identifier(relation)
+                self.storage.execute(f"DROP {kinds[relation]} IF EXISTS temp.main.{name}")
 
     def _block_requires_cutoff(self, block_begin: str, metric: str) -> bool:
         """Whether this block still contains rows before a column cutoff."""
@@ -102,50 +106,37 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         return any(state.cutoffs[metric] <= end for state in self._states
                    if state.factor_column in columns)
 
-    def _prepare_shared_forward_returns(
+    def _prepare_signal_exposures(self, process_begin: str, process_end: str) -> None:
+        """Read only signal-day exposures when no settlement metrics are needed."""
+        self._prepare_quote_block(self._factor_context_begin(process_begin), process_end)
+
+    def _prepare_quote_block(
         self,
-        process_begin: str,
-        process_end: str,
+        begin: str,
+        end: str,
+        *,
+        include_execution: bool = False,
     ) -> None:
-        """Materialize the eligible forward-return panel for one date block.
-
-        The scoped temporary quote table also carries the market-cap exposure
-        used by factor neutralization.  Both relations are dropped after the
-        block so a full-history evaluation never retains the complete panel.
-        """
-
-        context_begin = self._factor_context_begin(process_begin)
-        context_seq = self._calendar_index[context_begin] + 1
-        end_seq = self._calendar_index[process_end] + 1
-        minimum_quote_seq = context_seq
-        maximum_quote_seq = min(
-            end_seq + self.cfg.execution_lag_days + self.cfg.horizon_days,
-            len(self.quote_dates),
-        )
-        minimum_quote_date = self.quote_dates[minimum_quote_seq - 1]
-        maximum_quote_date = self.quote_dates[maximum_quote_seq - 1]
         quote_source = self.storage.partition_scan_sql(
-            "quotes_day",
-            begin=minimum_quote_date,
-            end=maximum_quote_date,
+            "quotes_day", begin=begin, end=end,
         )
         price = self.storage.identifier(self.cfg.price_col)
-        self._drop_temp_relations(
-            "_evaluation_quotes",
-            self._forward_returns_relation,
-            "_forward_returns_block",
-        )
+        execution = f"""
+                CAST({price} AS DOUBLE) AS price,
+                CAST(limit_up_post AS DOUBLE) AS limit_up,
+                CAST(limit_down_post AS DOUBLE) AS limit_down,
+                CAST(st AS BOOLEAN) AS st,
+                CAST(suspended AS BOOLEAN) AS suspended,
+                {self._volume_ok_sql()} AS volume_ok,
+        """ if include_execution else ""
+        self._drop_temp_relations("_evaluation_quotes")
         self.storage.execute(
             f"""
             CREATE TEMP TABLE _evaluation_quotes AS
             SELECT
                 CAST(date AS DATE) AS date,
                 CAST(code AS VARCHAR) AS code,
-                CAST({price} AS DOUBLE) AS price,
-                CAST(limit_up_post AS DOUBLE) AS limit_up,
-                CAST(limit_down_post AS DOUBLE) AS limit_down,
-                CAST(st AS BOOLEAN) AS st,
-                CAST(suspended AS BOOLEAN) AS suspended,
+                {execution}
                 LN(
                     CASE
                         WHEN isfinite(CAST(close AS DOUBLE))
@@ -158,21 +149,39 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                 ) AS log_market_cap
             FROM {quote_source}
             WHERE CAST(date AS DATE)
-                  BETWEEN CAST({self.storage.sql_literal(minimum_quote_date)} AS DATE)
-                      AND CAST({self.storage.sql_literal(maximum_quote_date)} AS DATE)
+                  BETWEEN CAST({self.storage.sql_literal(begin)} AS DATE)
+                      AND CAST({self.storage.sql_literal(end)} AS DATE)
             """
+        )
+
+    def _prepare_shared_forward_returns(
+        self,
+        process_begin: str,
+        process_end: str,
+        *,
+        include_signal_exposures: bool = True,
+    ) -> None:
+        """Materialize fixed-horizon quote outcomes for one date block."""
+        context_begin = (
+            self._factor_context_begin(process_begin) if include_signal_exposures else process_begin
+        )
+        context_seq = self._calendar_index[context_begin] + 1
+        end_seq = self._calendar_index[process_end] + 1
+        last_quote_seq = min(
+            end_seq + self.cfg.execution_lag_days + self.cfg.horizon_days,
+            len(self.quote_dates),
+        )
+        self._drop_temp_relations("_forward_returns_block", self._forward_returns_relation)
+        quote_begin = context_begin if include_signal_exposures else self.quote_dates[
+            context_seq - 1 + self.cfg.execution_lag_days
+        ]
+        self._prepare_quote_block(
+            quote_begin, self.quote_dates[last_quote_seq - 1], include_execution=True,
         )
         self.storage.execute(
             f"""
             CREATE TEMP TABLE {self._forward_returns_relation} AS
-            SELECT
-                signal.date,
-                entry.code,
-                signal.portfolio_id,
-                signal.exit_date,
-                CAST(exit.price / entry.price - 1.0 AS DOUBLE)
-                    AS gross_security_return
-            FROM (
+            WITH schedule AS (
                 SELECT
                     signal.date,
                     entry.date AS execution_date,
@@ -189,20 +198,59 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                   ON exit.calendar_seq = signal.calendar_seq
                      + {self.cfg.execution_lag_days + self.cfg.horizon_days}
                 WHERE signal.calendar_seq BETWEEN {context_seq} AND {end_seq}
-            ) signal
-            JOIN _evaluation_quotes entry
-              ON entry.date = signal.execution_date
-            JOIN _evaluation_quotes exit
-              ON exit.date = signal.exit_date
-             AND exit.code = entry.code
-            WHERE entry.price > entry.limit_down
-              AND entry.price < entry.limit_up
-              AND entry.st IS FALSE
-              AND entry.suspended IS FALSE
-              AND isfinite(entry.price)
-              AND entry.price > 0.0
-              AND isfinite(exit.price)
-              AND exit.price > 0.0
+            ),
+            outcomes AS MATERIALIZED (
+                SELECT
+                    schedule.date, entry.code, schedule.portfolio_id, schedule.exit_date,
+                    entry.price AS entry_price,
+                    CASE WHEN isfinite(exit.price) AND exit.price > 0.0
+                         THEN exit.price END AS exit_price,
+                    (
+                        entry.st IS FALSE AND entry.suspended IS FALSE
+                        AND isfinite(entry.price) AND entry.price > 0.0
+                        AND entry.volume_ok
+                        AND isfinite(entry.limit_up) AND entry.price < entry.limit_up
+                    ) IS NOT TRUE AS buy_blocked,
+                    (
+                        exit.suspended IS FALSE
+                        AND isfinite(exit.price) AND exit.price > 0.0
+                        AND exit.volume_ok
+                        AND isfinite(exit.limit_down) AND exit.price > exit.limit_down
+                    ) IS NOT TRUE AS sell_blocked,
+                    -- IC retains its original eligibility, independent of portfolio fills.
+                    CASE WHEN entry.price > entry.limit_down AND entry.price < entry.limit_up
+                          AND entry.st IS FALSE AND entry.suspended IS FALSE
+                          AND isfinite(entry.price) AND entry.price > 0.0
+                          AND isfinite(exit.price) AND exit.price > 0.0
+                         THEN exit.price / entry.price - 1.0 END AS ic_security_return
+                FROM schedule
+                JOIN _evaluation_quotes entry ON entry.date = schedule.execution_date
+                LEFT JOIN _evaluation_quotes exit
+                  ON exit.date = schedule.exit_date AND exit.code = entry.code
+            ),
+            missing_marks AS MATERIALIZED (
+                SELECT * FROM outcomes WHERE NOT buy_blocked AND exit_price IS NULL
+            )
+            SELECT date, code, portfolio_id, exit_date,
+                   CASE WHEN buy_blocked THEN 0.0 ELSE exit_price / entry_price - 1.0 END
+                       AS gross_security_return,
+                   buy_blocked, NOT buy_blocked AND sell_blocked AS sell_blocked,
+                   ic_security_return
+            FROM outcomes
+            WHERE buy_blocked OR exit_price IS NOT NULL
+            UNION ALL
+            SELECT marks.date, marks.code, marks.portfolio_id, marks.exit_date,
+                   last_quote.price / marks.entry_price - 1.0 AS gross_security_return,
+                   FALSE AS buy_blocked, TRUE AS sell_blocked, marks.ic_security_return
+            FROM missing_marks marks
+            -- The scope already includes every purchase date, so each position
+            -- here has at least its valid purchase price to fall back to.
+            ASOF JOIN (
+                SELECT date, code, price FROM _evaluation_quotes
+                SEMI JOIN (SELECT DISTINCT code FROM missing_marks) USING (code)
+                WHERE isfinite(price) AND price > 0.0
+            ) last_quote
+              ON last_quote.code = marks.code AND last_quote.date <= marks.exit_date
             """
         )
 
@@ -324,7 +372,8 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         if not dates or not columns:
             return
         try:
-            self._create_forward_block(context_begin, dates[-1])
+            if "ic" in self.tasks or "portfolio" in self.tasks:
+                self._create_forward_block(context_begin, dates[-1])
             if "correlation" in self.tasks and self._block_has_metric("correlation", columns, dates[-1]):
                 self._create_reference_block(dates[0], dates[-1])
             self._process_column_batch_with_retry(
@@ -383,7 +432,6 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                 "_evaluation_quotes",
                 "_forward_returns_block",
                 "_reference_long",
-                "_reference_ranked",
                 "_reference_labels",
                 *(spec[0] for spec in self._reference_specs),
             )
@@ -620,26 +668,47 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         )
 
     def _create_ranked_positions(self) -> None:
-        """Rank one eligible block once for IC, layers, and Top portfolios."""
+        """Rank all finite signals with a mature schedule, even if quotes are absent."""
 
+        lag = self.cfg.execution_lag_days
+        horizon = self.cfg.horizon_days
+        self.storage.execute(
+            f"""
+            CREATE TEMP VIEW _position_targets AS
+            SELECT factor.*,
+                   CAST(1 + MOD(signal.calendar_seq + {lag} - 1, {horizon}) AS INTEGER)
+                       AS portfolio_id,
+                   exit.date AS exit_date,
+                   COALESCE(returns.gross_security_return, 0.0) AS gross_security_return,
+                   COALESCE(returns.buy_blocked, TRUE) AS buy_blocked,
+                   COALESCE(returns.sell_blocked, FALSE) AS sell_blocked
+            FROM _factor_long factor
+            JOIN _evaluation_calendar signal USING (date)
+            JOIN _evaluation_calendar exit
+              ON exit.calendar_seq = signal.calendar_seq + {lag + horizon}
+            LEFT JOIN _forward_returns_block returns
+              ON returns.date = factor.date AND returns.code = factor.code
+            """
+        )
         self.storage.execute(
             "CREATE TEMP TABLE _ranked_positions AS "
-            + self._ranked_positions_query("_eligible_positions")
+            + self._ranked_positions_query("_position_targets")
         )
+        self.storage.execute("DROP VIEW _position_targets")
 
-    def _ranked_positions_query(self, eligible_relation: str) -> str:
-        """Return the canonical one-pass ranking query for eligible positions."""
+    def _ranked_positions_query(self, target_relation: str) -> str:
+        """Return the canonical ranking query for complete target cross-sections."""
 
         quantiles = int(self.cfg.quantiles)
         fraction = float(self.cfg.top_percentile) / 100.0
         top_count_sql = (
             f"GREATEST(1, CAST(CEIL(sample_count * {fraction:.12g}) AS BIGINT))"
         )
-        eligible = self.storage.identifier(eligible_relation)
+        targets = self.storage.identifier(target_relation)
         return f"""
             WITH ordered AS (
                 SELECT
-                    eligible.*,
+                    targets.*,
                     ROW_NUMBER() OVER (
                         PARTITION BY factor_column, variant, date
                         ORDER BY factor_value, code
@@ -665,7 +734,7 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                         ORDER BY gross_security_return
                         RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                     ) AS return_rank_end
-                FROM {eligible} eligible
+                FROM {targets} targets
             )
             SELECT
                 date,
@@ -709,7 +778,9 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                     - factor_rank_end
                     + (factor_order - factor_rank_base + 1)
                 ) <= {top_count_sql} AS top_high_selected,
-                factor_order <= {top_count_sql} AS top_low_selected
+                factor_order <= {top_count_sql} AS top_low_selected,
+                buy_blocked,
+                sell_blocked
             FROM ordered
             """
 
@@ -725,7 +796,6 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
             raise RuntimeError("factor batch relation is not prepared")
         self._drop_temp_relations(
             "_factor_long",
-            "_eligible_positions",
             "_ranked_positions",
             "_portfolio_positions",
         )
@@ -734,27 +804,10 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
             context_begin=context_begin,
             block_end=block_end,
         )
-        self.storage.execute(
-            """
-            CREATE TEMP TABLE _eligible_positions AS
-            SELECT
-                factor.date,
-                factor.code,
-                factor.factor_column,
-                factor.variant,
-                factor.factor_value,
-                returns.portfolio_id,
-                returns.exit_date,
-                returns.gross_security_return
-            FROM _factor_long factor
-            JOIN _forward_returns_block returns USING (date, code)
-            WHERE isfinite(returns.gross_security_return)
-            """
-        )
-        self._create_ranked_positions()
         if ("ic" in self.tasks or "portfolio" in self.tasks) and self._block_has_metric("ic", columns, block_end):
             self._insert_ic(block_begin, block_end)
         if "portfolio" in self.tasks and self._block_has_metric("returns", columns, block_end):
+            self._create_ranked_positions()
             self._create_position_tables()
             self._insert_returns(
                 block_begin, block_end,

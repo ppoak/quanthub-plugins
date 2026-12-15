@@ -220,11 +220,12 @@ def _evaluation_artifact_state(
     factor_columns: Sequence[str], storage_factor_name: str | None = None,
     storage: FactorStorage | None = None,
 ) -> tuple[str, tuple[str, ...]] | None:
-    """Verify the bundle; when factor calculation is idle, also plan settlement."""
+    """Check for new settled returns or signal-day reference pairs."""
     root = output_root / factor_name
     checker = _evaluate_module("check")
     coverage_type = _evaluate_module("coverage").EvaluationCoverage if storage is not None else None
     windows = {}
+    industry_checked = set()
     pending: list[str] = []
     problems: list[str] = []
     for column in factor_columns:
@@ -237,11 +238,20 @@ def _evaluation_artifact_state(
                 key = (params["begin"], None, params["execution_lag_days"], params["horizon_days"])
                 if key not in windows:
                     windows[key] = coverage_type(storage, *key)
+                window = windows[key]
+                references = params["reference_factors"]
                 progress = checker.read_progress(directory, config)
-                for metric, filename in checker.EVALUATION_FILES.items():
-                    day = windows[key].next_date(progress[filename], metric, params["reference_factors"])
-                    if day:
-                        pending.append(f"{column}:{metric} from {day}")
+                cutoffs = {metric: window.next_date(progress[filename], metric, references) or "9999-12-31"
+                           for metric, filename in checker.EVALUATION_FILES.items()}
+                days_by_metric = window.pending_dates(cutoffs, references)
+                rolling = params["rolling_mean_days"]
+                industry_key = (key, tuple(references), tuple(cutoffs.items()), rolling)
+                if industry_key not in industry_checked:
+                    window.validate_pending_industry(days_by_metric, rolling)
+                    industry_checked.add(industry_key)
+                for metric, days in days_by_metric.items():
+                    if days:
+                        pending.append(f"{column}:{metric} from {days[0]}")
         except (OSError, ValueError) as exc:
             problems.append(f"{column}: {exc}; run Factor Evaluate")
     if problems:

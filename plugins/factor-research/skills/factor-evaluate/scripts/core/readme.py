@@ -36,9 +36,15 @@ TABLE_HEADERS = (
     "评估水位",
     "状态",
     "备注",
+    "分层买入受限均值",
+    "分层卖出受限均值",
+    "Top 买入受限均值",
+    "Top 卖出受限均值",
 )
 TABLE_HEADER_LINE = "| " + " | ".join(TABLE_HEADERS) + " |"
-TABLE_SEPARATOR = "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|"
+TABLE_SEPARATOR = "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|---:|---:|---:|---:|"
+STATUS_COLUMN = TABLE_HEADERS.index("状态")
+NOTES_COLUMN = TABLE_HEADERS.index("备注")
 
 
 class IncompleteEvaluationArtifacts(ValueError):
@@ -81,6 +87,11 @@ def _number(value: Any) -> float | None:
 def _format_number(value: Any) -> str:
     parsed = _number(value)
     return "—" if parsed is None else f"{parsed:.6f}"
+
+
+def _format_ratio(value: Any) -> str:
+    parsed = _number(value)
+    return "—" if parsed is None else f"{parsed:.2%}"
 
 
 def _format_cell(value: Any) -> str:
@@ -141,6 +152,10 @@ def _test_metrics(
             "top_net_return_mean": None,
             "top_net_nav_mean": None,
             "top_turnover_mean": None,
+            "buy_blocked_ratio_mean": None,
+            "sell_blocked_ratio_mean": None,
+            "top_buy_blocked_ratio_mean": None,
+            "top_sell_blocked_ratio_mean": None,
             "mean_abs_correlation": None,
         }
 
@@ -163,13 +178,17 @@ def _test_metrics(
     returns_path = _csv_path(output_root, factor_name, column, "returns.csv")
     return_row = connection.execute(
         """
-        WITH daily_top AS (
+        WITH daily AS (
             SELECT
                 CAST(date AS DATE) AS date,
                 CAST(portfolio_id AS INTEGER) AS portfolio_id,
                 MAX(TRY_CAST(top_net_return_5bps AS DOUBLE)) AS net_return,
                 MAX(TRY_CAST(top_net_return_5bps_nav AS DOUBLE)) AS net_nav,
-                MAX(TRY_CAST(top_turnover AS DOUBLE)) AS turnover
+                MAX(TRY_CAST(top_turnover AS DOUBLE)) AS turnover,
+                AVG(CAST(buy_blocked_ratio AS DOUBLE)) AS buy_blocked_ratio,
+                AVG(CAST(sell_blocked_ratio AS DOUBLE)) AS sell_blocked_ratio,
+                MAX(CAST(top_buy_blocked_ratio AS DOUBLE)) AS top_buy_blocked_ratio,
+                MAX(CAST(top_sell_blocked_ratio AS DOUBLE)) AS top_sell_blocked_ratio
             FROM read_csv_auto(?, header=TRUE)
             WHERE CAST(variant AS VARCHAR) = ?
               AND CAST(date AS DATE) > CAST(? AS DATE)
@@ -177,7 +196,7 @@ def _test_metrics(
             GROUP BY CAST(date AS DATE), CAST(portfolio_id AS INTEGER)
         ), latest_nav AS (
             SELECT portfolio_id, net_nav
-            FROM daily_top
+            FROM daily
             WHERE net_nav IS NOT NULL AND isfinite(net_nav)
             QUALIFY ROW_NUMBER() OVER (
                 PARTITION BY portfolio_id ORDER BY date DESC
@@ -186,8 +205,12 @@ def _test_metrics(
         SELECT
             AVG(net_return) FILTER (WHERE net_return IS NOT NULL AND isfinite(net_return)),
             (SELECT AVG(net_nav) FROM latest_nav),
-            AVG(turnover) FILTER (WHERE turnover IS NOT NULL AND isfinite(turnover))
-        FROM daily_top
+            AVG(turnover) FILTER (WHERE turnover IS NOT NULL AND isfinite(turnover)),
+            AVG(buy_blocked_ratio),
+            AVG(sell_blocked_ratio),
+            AVG(top_buy_blocked_ratio),
+            AVG(top_sell_blocked_ratio)
+        FROM daily
         """,
         [returns_path.as_posix(), variant, validation_end, watermarks["returns"]],
     ).fetchone()
@@ -229,6 +252,10 @@ def _test_metrics(
         "top_net_return_mean": return_row[0] if return_row else None,
         "top_net_nav_mean": return_row[1] if return_row else None,
         "top_turnover_mean": return_row[2] if return_row else None,
+        "buy_blocked_ratio_mean": return_row[3] if return_row else None,
+        "sell_blocked_ratio_mean": return_row[4] if return_row else None,
+        "top_buy_blocked_ratio_mean": return_row[5] if return_row else None,
+        "top_sell_blocked_ratio_mean": return_row[6] if return_row else None,
         "mean_abs_correlation": mean_abs_correlation,
     }
 
@@ -241,7 +268,7 @@ def _render_period_line(parameters: Mapping[str, Any], watermarks: Mapping[str, 
     return (
         f"评估时间划分：本次通过列的训练期 `{parameters['begin']}..{train_end}`；"
         f"验证期 `{validation_begin}..{validation_end}`；"
-        f"测试期 IC 至 `{watermarks['ic']}`；组合收益、换手、费用和净值至 "
+        f"测试期 IC 至 `{watermarks['ic']}`；组合收益、换手、费用、净值和交易受限比例至 "
         f"`{watermarks['returns']}`；相关性至 "
         f"`{watermarks.get('correlation', '—')}`。"
     )
@@ -308,6 +335,10 @@ def _make_row(
         f"correlation:{watermarks.get('correlation', '—')}",
         "complete",
         "规范评估产物",
+        _format_ratio(metrics["buy_blocked_ratio_mean"]),
+        _format_ratio(metrics["sell_blocked_ratio_mean"]),
+        _format_ratio(metrics["top_buy_blocked_ratio_mean"]),
+        _format_ratio(metrics["top_sell_blocked_ratio_mean"]),
     ]
     return [_format_cell(value) for value in cells]
 
@@ -393,7 +424,8 @@ def update_factor_readme(
                     rows[column] = _render_row(cells)
                     continue
             cells = ["—"] * len(TABLE_HEADERS)
-            cells[0], cells[2], cells[-2], cells[-1] = date.today().isoformat(), f"`{column}`", "fail", error
+            cells[0], cells[2] = date.today().isoformat(), f"`{column}`"
+            cells[STATUS_COLUMN], cells[NOTES_COLUMN] = "fail", error
             rows[column] = _render_row(cells)
             errors.append(f"{column}: {error}")
 
@@ -414,7 +446,7 @@ def update_factor_readme(
             if column in results:
                 continue
             cells = prior_cells.get(column, [])
-            if len(cells) != len(TABLE_HEADERS) or cells[-2] != "complete":
+            if len(cells) != len(TABLE_HEADERS) or cells[STATUS_COLUMN] != "complete":
                 complete = False
                 break
             try:

@@ -5,6 +5,8 @@ description: 评估因子包或已有评分数据，计算 IC、组合收益和�
 
 # Factor Evaluate
 
+用固定期限的标准化组合快速比较因子。信号日确定分层和 Top 权重，买入失败保留现金，到期按时估值。结合 `returns.csv` 的买入、卖出受限比例判断落地风险；连续账户的资金占用与撮合请使用 Strategy Lab。Rank IC 使用条件收益样本，参考相关性只使用信号日双方有效的共同截面。
+
 运行前按 [Factor Protocol 安装说明](../factor-protocol/SKILL.md#安装)确认项目环境中已安装 `factor-protocol>=0.1.1`。`<path-to-skill>` 指本 Skill 的安装目录。
 
 在项目根目录使用 `uv run --locked python` 运行 `scripts/run_evaluate.py`。参数默认读取 `.env`，命令行参数优先。完整参数见 `--help`，环境配置见[评估配置](references/evaluation-settings.md)。

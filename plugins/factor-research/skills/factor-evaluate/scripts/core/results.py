@@ -105,7 +105,17 @@ class _EvaluationResultsMixin:
                         WHEN direction.direction_sign > 0
                         THEN returns.top_high_observations
                         ELSE returns.top_low_observations
-                    END AS top_observations
+                    END AS top_observations,
+                    CASE
+                        WHEN direction.direction_sign > 0
+                        THEN returns.top_high_buy_blocked_ratio
+                        ELSE returns.top_low_buy_blocked_ratio
+                    END AS top_buy_blocked_ratio,
+                    CASE
+                        WHEN direction.direction_sign > 0
+                        THEN returns.top_high_sell_blocked_ratio
+                        ELSE returns.top_low_sell_blocked_ratio
+                    END AS top_sell_blocked_ratio
                 FROM _evaluation_returns returns
                 JOIN direction USING (factor_column)
             ),
@@ -145,7 +155,11 @@ class _EvaluationResultsMixin:
                 top_net_return_5bps,
                 top_turnover,
                 top_holdings,
-                top_observations
+                top_observations,
+                buy_blocked_ratio,
+                sell_blocked_ratio,
+                top_buy_blocked_ratio,
+                top_sell_blocked_ratio
             FROM seeded
             """
         )
@@ -223,7 +237,11 @@ class _EvaluationResultsMixin:
                     top.top_net_return_5bps_nav,
                     returns.top_turnover,
                     returns.top_holdings,
-                    returns.top_observations
+                    returns.top_observations,
+                    returns.buy_blocked_ratio,
+                    returns.sell_blocked_ratio,
+                    returns.top_buy_blocked_ratio,
+                    returns.top_sell_blocked_ratio
                 FROM _evaluation_returns_nav returns
                 JOIN _evaluation_top_nav top
                   USING (factor_column, date, variant, portfolio_id)
@@ -285,7 +303,7 @@ class _EvaluationResultsMixin:
             for metric, filename in EVALUATION_FILES.items():
                 previous = state.output_dir / filename
                 if metric in selected:
-                    if state.incremental and state.cutoffs[metric] > self.mature_end:
+                    if state.incremental and state.cutoffs[metric] > self.coverage.metric_end(metric):
                         shutil.copy2(previous, staging / filename)
                     else:
                         self._copy_query_to_csv(self._metric_query(state, metric), staging / filename)
