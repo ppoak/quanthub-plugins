@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import groupby
 from time import monotonic
 
 
@@ -27,12 +28,11 @@ from .shared import (
     EvaluationSettings,
     FactorPath,
     FactorStorage,
-    Mapping,
     Path,
     Sequence,
-    _chunks,
     _ColumnState,
-    read_config,
+    _chunks,
+    _is_oom,
     print_progress,
     replace_column_directory,
     shutil,
@@ -83,15 +83,23 @@ class _EvaluationEngine(
         self.quote_dates = self.coverage.quotes
         self.signal_dates = self.coverage.signals
         self.mature_end = self.coverage.decision_end
-        if not self.begin <= cfg.train_end < cfg.validation_end < self.signal_dates[-1]:
+        self.settlement_needed = bool({"ic", "portfolio"}.intersection(self.tasks))
+        paired = self.coverage.metric_dates("correlation", self.reference_factors) if "correlation" in self.tasks else ()
+        self.process_end = max(
+            paired[-1] if paired else "",
+            self.mature_end if self.settlement_needed else "",
+        )
+        if self.settlement_needed and not self.mature_end:
+            raise ValueError(f"no mature factor signal dates through {self.coverage.market_end}")
+        if "portfolio" in self.tasks and not self.begin <= cfg.train_end < cfg.validation_end < self.signal_dates[-1]:
             raise ValueError("evaluation dates must satisfy begin <= train_end < validation_end < last signal date")
         self._calendar_index = {value: index for index, value in enumerate(self.quote_dates)}
         self._anchor_signal_index = next(i for i, day in enumerate(self.quote_dates) if day >= self.begin)
-        if self.coverage.requested > self.mature_end:
+        if self.settlement_needed and self.coverage.requested > self.mature_end:
             print(f"warning: requested evaluation end {self.coverage.requested}; "
                   f"market data through {self.coverage.market_end}, "
                   f"latest fully settled trading date {self.coverage.settled_end}; "
-                  f"evaluation end adjusted to last computed and settled signal {self.mature_end}", flush=True)
+                  f"IC and portfolio bounded by last settled signal {self.mature_end}", flush=True)
         self._states: tuple[_ColumnState, ...] = ()
         self.column_batch_size = self.settings.default_column_batch_size
         self.date_batch_days = self.settings.default_date_batch_days
@@ -109,53 +117,88 @@ class _EvaluationEngine(
             self.settings.reference_correlation_batch_size
         )
 
+    def _process_correlation_date_block(self, dates: tuple[str, ...], columns: tuple[str, ...]) -> None:
+        """Build signal variants and correlations without reading forward returns."""
+        begin, end = dates[0], dates[-1]
+        try:
+            self._prepare_signal_exposures(begin, end)
+            self._create_factor_batch(columns, begin, end)
+            self._prepare_factor_variants(columns, process_begin=begin, process_end=end)
+            self._drop_temp_relations("_factor_long")
+            self._create_factor_variants(columns, context_begin=begin, block_end=end)
+            self._prepare_reference_sources(begin, end, materialize=False)
+            self._create_reference_block(begin, end)
+            self._insert_correlations(begin, end)
+        except Exception as exc:
+            if not _is_oom(exc) or len(dates) <= 1:
+                raise
+            self._delete_block_results(dates, columns)
+            midpoint = len(dates) // 2
+            self._process_correlation_date_block(dates[:midpoint], columns)
+            self._process_correlation_date_block(dates[midpoint:], columns)
+        finally:
+            self._clear_correlation_block()
+
+    def _clear_correlation_block(self) -> None:
+        self._drop_temp_relations(
+            "_factor_long",
+            self._factor_batch_relation,
+            self._factor_variants_relation,
+            "_evaluation_quotes",
+            "_reference_long",
+            "_reference_labels",
+            *(spec[0] for spec in self._reference_specs),
+        )
+        self._reference_specs = ()
+        self._reference_labels = ()
+
     def run(self) -> tuple[Path, list[tuple[Path, Path]]]:
         label = f"Evaluate {self.cfg.factor_name or self.cfg.factor_data} [{', '.join(self.factor_columns)}]"
         print(f"{label} | phase=preparing data", flush=True)
         self._states = self._column_states()
         result = self._states[0].output_dir if len(self._states) == 1 else self.output_root
-        if all(state.incremental and state.cutoff > self.mature_end for state in self._states):
+        pending = self._pending_dates()
+        has_pending = any(pending.values())
+        if not has_pending and all(state.incremental for state in self._states):
             for state in self._states:
                 if "validation" in state.config:
                     config = {key: value for key, value in state.config.items() if key != "validation"}
                     write_config(state.output_dir / "config.json", config)
             print(f"{label} | phase=no new eligible dates", flush=True)
             return result, []
-        self._validate_quote_schema()
-        self._validate_industry_schema()
-        self._create_calendar()
-        self.column_batch_size, self.date_batch_days = self._batch_sizes()
+        if has_pending:
+            self._validate_pending_inputs(pending)
+            self._create_calendar()
+            self.column_batch_size, self.date_batch_days = self._batch_sizes()
         self._create_stage_tables()
-        process_begin = min(state.cutoff for state in self._states)
-        # Do not spend date-block work on the leading part of a requested
-        # range where the factor source has no materialized partitions.
-        # Evaluation still records the requested begin date in config, while
-        # metrics naturally start at the first available factor date.
-        effective_begin = max(process_begin, self.factor_range[0])
-        process_dates = [date for date in self.signal_dates if effective_begin <= date <= self.mature_end]
-        if process_dates:
-            blocks = tuple(
-                tuple(block) for block in _chunks(process_dates, self.date_batch_days)
-            )
+        if has_pending:
+            batches = []
+            for batch in _chunks(self.factor_columns, self.column_batch_size):
+                columns = tuple(batch)
+                dates = self._pending_dates(columns)
+                settled = set(dates["ic"]) | set(dates["returns"])
+                batches.append((columns, sorted(set(dates["correlation"]) | settled), settled))
             started = monotonic()
             completed = 0
-            total = len(process_dates) * len(self.factor_columns)
+            total = sum(len(dates) * len(columns) for columns, dates, _ in batches)
             # Prepare factor variants per date block.  Keeping the complete
             # factor history in one temporary relation makes the rolling and
             # neutralized panels exceed the DuckDB memory limit on long runs.
-            for batch in _chunks(self.factor_columns, self.column_batch_size):
-                batch_columns = tuple(batch)
-                batch_begin = min(state.cutoff for state in self._states
-                                  if state.factor_column in batch_columns)
+            for batch_columns, process_dates, settled in batches:
                 self._active_factor_batch = batch_columns
                 try:
-                    for block in blocks:
-                        block = tuple(day for day in block if day >= batch_begin)
-                        if not block:
-                            continue
+                    # Bound the scan span even if correlation pairs are sparse,
+                    # and never send an unsettled date to the settlement path.
+                    for (_, settlement_pending), days in groupby(
+                        process_dates, key=lambda day: (self._calendar_index[day] // self.date_batch_days, day in settled)
+                    ):
+                        block = tuple(days)
                         print(f"{label} | dates={block[0]} -> {block[-1]} | "
                               f"columns={', '.join(batch_columns)}", flush=True)
-                        self._process_factor_date_block(tuple(block), batch_columns)
+                        if settlement_pending:
+                            self._process_factor_date_block(block, batch_columns)
+                        else:
+                            self._process_correlation_date_block(block, batch_columns)
                         completed += len(block) * len(batch_columns)
                         print_progress(f"{label} date/column progress", completed, total, started)
                 finally:
@@ -164,15 +207,7 @@ class _EvaluationEngine(
                         self._factor_variants_relation,
                     )
                     self._active_factor_batch = ()
-        self._drop_temp_relations(
-            *(spec[0] for spec in self._reference_specs),
-            "_reference_long",
-            "_reference_ranked",
-            "_reference_labels",
-            "_evaluation_quotes",
-        )
-        self._reference_specs = ()
-        self._reference_labels = ()
+
         print(f"{label} | phase=building curves and checking artifacts", flush=True)
         if "portfolio" in self.tasks:
             self._create_nav_results()
@@ -208,7 +243,9 @@ def run_evaluation(cfg: EvaluationConfig) -> Path:
     factor_columns = tuple(cfg.factor_columns or ())
     if not factor_columns:
         raise ValueError("core evaluation requires explicit factor_columns")
-    reference_factors = tuple(cfg.reference_factors or ())
+    reference_factors = tuple(dict.fromkeys(
+        FactorPath.parse(value).label for value in cfg.reference_factors or ()
+    ))
     if set(cfg.tasks) != {"ic", "portfolio", "correlation"}:
         cfg = replace(cfg, intra_column_workers=1)
 

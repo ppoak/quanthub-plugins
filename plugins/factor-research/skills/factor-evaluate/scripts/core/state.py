@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from factor_protocol import resolve_artifacts_root
 
@@ -23,24 +23,31 @@ from .shared import (
 
 
 class _EvaluationStateMixin:
-    def _validate_quote_schema(self) -> None:
-        source = self.storage._table_scan_source("quotes_day")
+    def _pending_dates(self, columns: Sequence[str] | None = None) -> dict[str, tuple[str, ...]]:
+        states = tuple(state for state in self._states if columns is None or state.factor_column in columns)
+        cutoffs = {metric: min(state.cutoffs[metric] for state in states) for metric in EVALUATION_FILES}
+        return self.coverage.pending_dates(cutoffs, self.reference_factors)
+
+    def _validate_pending_inputs(self, pending: Mapping[str, Sequence[str]]) -> None:
+        end = max((dates[-1] for dates in pending.values() if dates), default="")
+        if end:
+            self._validate_quote_schema(settled=bool(pending.get("ic") or pending.get("returns")), end=end)
+            self.coverage.validate_pending_industry(pending, self.cfg.rolling_mean_days)
+            self._validate_industry_schema()
+
+    def _validate_quote_schema(self, *, settled: bool, end: str | None = None) -> None:
+        source = self.storage.partition_scan_sql(
+            "quotes_day", begin=self.begin, end=self.coverage.market_end if settled else end or self.process_end,
+        )
         columns = {
             row[0]
             for row in self.storage.execute(
                 f"DESCRIBE SELECT * FROM {source}"
             ).fetchall()
         }
-        required = {
-            "date",
-            "code",
-            self.cfg.price_col,
-            "st",
-            "suspended",
-            "limit_up_post",
-            "limit_down_post",
-            "total_shares",
-        }
+        required = {"date", "code", "close", "total_shares"}
+        if settled:
+            required.update((self.cfg.price_col, "st", "suspended", "limit_up_post", "limit_down_post", "volume"))
         missing = sorted(required - columns)
         if missing:
             raise ValueError(
@@ -105,11 +112,13 @@ class _EvaluationStateMixin:
                     ).resolve()):
                 raise ValueError("single-task evaluation cannot replace a complete package bundle; "
                                  "use --artifacts with a different root")
-            defaults = {
-                metric: ("9999-12-31" if metric == "correlation" and not self.reference_factors
-                         else self.begin)
-                for metric in EVALUATION_FILES
-            }
+            selected = {"returns" if task == "portfolio" else task for task in self.tasks}
+            if "portfolio" in self.tasks:
+                selected.add("ic")
+            if not self.reference_factors:
+                selected.discard("correlation")
+            defaults = {metric: self.begin if metric in selected else "9999-12-31"
+                        for metric in EVALUATION_FILES}
             state = _ColumnState(column, destination, config, defaults, False)
             if not self.cfg.rebuild and set(self.tasks) == {"ic", "portfolio", "correlation"}:
                 try:
@@ -216,7 +225,9 @@ class _EvaluationStateMixin:
         sample_dates = self.signal_dates[
             : min(self.settings.probe_date_days, len(self.signal_dates))
         ]
-        source = self.storage._table_scan_source(self.factor_source)
+        source = self.storage.partition_scan_sql(
+            self.factor_source, begin=sample_dates[0], end=sample_dates[-1],
+        )
         sample_column = self.storage.identifier(self.factor_columns[0])
         row = self.storage.execute(
             f"""

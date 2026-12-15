@@ -4,6 +4,27 @@ from .shared import FactorPath, Sequence, _chunks
 
 class _CorrelationMixin:
 
+    def _prepare_signal_exposures(self, begin: str, end: str) -> None:
+        """Read only the historical exposures used by factor variants."""
+        begin = self._factor_context_begin(begin)
+        source = self.storage.partition_scan_sql("quotes_day", begin=begin, end=end)
+        self._drop_temp_relations("_evaluation_quotes")
+        self.storage.execute(
+            f"""
+            CREATE TEMP TABLE _evaluation_quotes AS
+            SELECT
+                CAST(date AS DATE) AS date,
+                CAST(code AS VARCHAR) AS code,
+                LN(CASE WHEN isfinite(CAST(close AS DOUBLE)) AND CAST(close AS DOUBLE) > 0
+                          AND isfinite(CAST(total_shares AS DOUBLE)) AND CAST(total_shares AS DOUBLE) > 0
+                        THEN CAST(close AS DOUBLE) * CAST(total_shares AS DOUBLE)
+                   END) AS log_market_cap
+            FROM {source}
+            WHERE CAST(date AS DATE) BETWEEN CAST({self.storage.sql_literal(begin)} AS DATE)
+                                         AND CAST({self.storage.sql_literal(end)} AS DATE)
+            """
+        )
+
     def _unpivot_source_sql(
         self,
         source: str,
@@ -49,7 +70,6 @@ class _CorrelationMixin:
 
         self._drop_temp_relations(
             "_reference_long",
-            "_reference_ranked",
             "_reference_labels",
             *(spec[0] for spec in self._reference_specs),
         )
@@ -97,12 +117,6 @@ class _CorrelationMixin:
                 for column, alias in zip(columns, aliases, strict=True)
             )
             relation_kind = "TABLE" if materialize else "VIEW"
-            # Input order is not part of any evaluation semantic: every
-            # downstream rank/correlation query partitions explicitly by
-            # date/reference id.  A global historical sort here creates a
-            # large spill before the actual bounded date blocks run, which
-            # is particularly expensive for wide reference factor panels.
-            order_sql = ""
             self.storage.execute(
                 f"""
                 CREATE TEMP {relation_kind} {relation} AS
@@ -114,7 +128,6 @@ class _CorrelationMixin:
                 WHERE CAST(date AS DATE)
                       BETWEEN CAST({self.storage.sql_literal(begin)} AS DATE)
                           AND CAST({self.storage.sql_literal(end)} AS DATE)
-                {order_sql}
                 """
             )
             start_id = sum(len(item[2]) for item in specs)
@@ -141,33 +154,11 @@ class _CorrelationMixin:
         self,
         begin: str,
         end: str,
-        *,
-        materialize: bool = True,
     ) -> None:
         """Expose only the current date block as a long reference view."""
 
-        self._drop_temp_relations("_reference_long", "_reference_ranked")
+        self._drop_temp_relations("_reference_long")
         if not self._reference_specs:
-            self.storage.execute(
-                """
-                CREATE TEMP TABLE _reference_long (
-                    date DATE,
-                    code VARCHAR,
-                    reference_id INTEGER,
-                    reference_value DOUBLE
-                )
-                """
-            )
-            self.storage.execute(
-                """
-                CREATE TEMP TABLE _reference_ranked (
-                    date DATE,
-                    code VARCHAR,
-                    reference_id INTEGER,
-                    reference_rank DOUBLE
-                )
-                """
-            )
             return
         sources: list[str] = []
         for relation, aliases, _labels, reference_ids in self._reference_specs:
@@ -193,67 +184,11 @@ class _CorrelationMixin:
         self.storage.execute(
             "CREATE TEMP VIEW _reference_long AS " + "\nUNION ALL\n".join(sources)
         )
-        relation_kind = "TABLE" if materialize else "VIEW"
-        self.storage.execute(
-            f"""
-            CREATE TEMP {relation_kind} _reference_ranked AS
-            WITH eligible_references AS (
-                SELECT
-                    reference.date,
-                    reference.code,
-                    reference.reference_id,
-                    reference.reference_value
-                FROM _reference_long reference
-                JOIN (
-                    SELECT DISTINCT date, code
-                    FROM _forward_returns_block
-                ) eligible USING (date, code)
-            ),
-            ordered AS (
-                SELECT
-                    eligible_references.*,
-                    RANK() OVER (
-                        PARTITION BY date, reference_id
-                        ORDER BY reference_value
-                    ) AS reference_rank_base,
-                    COUNT(*) OVER (
-                        PARTITION BY date, reference_id
-                        ORDER BY reference_value
-                        RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                    ) AS reference_rank_end
-                FROM eligible_references
-            )
-            SELECT
-                date,
-                code,
-                reference_id,
-                CAST(
-                    (reference_rank_base + reference_rank_end) / 2.0
-                    AS DOUBLE
-                ) AS reference_rank
-            FROM ordered
-            """
-        )
 
 
     def _insert_correlations(self, block_begin: str, block_end: str) -> None:
-        self._insert_correlations_from(
-            "_ranked_positions",
-            block_begin=block_begin,
-            block_end=block_end,
-        )
-
-
-    def _insert_correlations_from(
-        self,
-        candidate_relation: str,
-        *,
-        block_begin: str,
-        block_end: str,
-    ) -> None:
         if not self.reference_factors:
             return
-        candidates = self.storage.identifier(candidate_relation)
         needs_cutoff = self._block_requires_cutoff(block_begin, "correlation")
         cutoff_join = (
             "JOIN _evaluation_cutoffs cutoff USING (factor_column)"
@@ -269,25 +204,38 @@ class _CorrelationMixin:
         def correlation_query(batch: Sequence[int]) -> str:
             reference_filter = ", ".join(str(int(value)) for value in batch)
             return f"""
-                WITH metrics AS (
+                WITH paired AS (
                     SELECT
                         candidate.factor_column,
                         candidate.date,
                         candidate.variant,
                         reference.reference_id,
-                        corr(
-                            candidate.factor_rank,
-                            reference.reference_rank
-                        ) AS correlation,
-                        COUNT(*) AS observations
-                    FROM {candidates} candidate
-                    JOIN _reference_ranked reference USING (date, code)
+                        candidate.factor_value,
+                        reference.reference_value
+                    FROM _factor_long candidate
+                    JOIN _reference_long reference USING (date, code)
                     {cutoff_join}
                     WHERE reference.reference_id IN ({reference_filter})
+                      AND isfinite(candidate.factor_value)
                       AND candidate.date
                           BETWEEN CAST({self.storage.sql_literal(block_begin)} AS DATE)
                               AND CAST({self.storage.sql_literal(block_end)} AS DATE)
                       {cutoff_filter}
+                ), ranked AS (
+                    SELECT
+                        factor_column, date, variant, reference_id,
+                        (RANK() OVER by_factor + COUNT(*) OVER by_factor) / 2.0 AS factor_rank,
+                        (RANK() OVER by_reference + COUNT(*) OVER by_reference) / 2.0 AS reference_rank
+                    FROM paired
+                    WINDOW pair AS (PARTITION BY factor_column, date, variant, reference_id),
+                           by_factor AS (pair ORDER BY factor_value),
+                           by_reference AS (pair ORDER BY reference_value)
+                ), metrics AS (
+                    SELECT
+                        factor_column, date, variant, reference_id,
+                        corr(factor_rank, reference_rank) AS correlation,
+                        COUNT(*) AS observations
+                    FROM ranked
                     GROUP BY factor_column, date, variant, reference_id
                 )
                 SELECT

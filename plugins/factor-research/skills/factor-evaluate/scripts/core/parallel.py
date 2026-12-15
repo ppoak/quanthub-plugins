@@ -1,6 +1,6 @@
 """Memory-bounded process parallelism for one full factor-column rebuild.
 
-The parent process writes shared DuckDB-produced factor and return panels.  One
+The parent process writes shared DuckDB-produced signal variants.  One
 worker computes IC and portfolio metrics while the remaining workers compute
 disjoint reference-correlation groups.  Workers only exchange Parquet shards;
 Python never receives metric rows.
@@ -16,6 +16,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, replace
+from itertools import groupby
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -29,7 +30,6 @@ from .shared import EvaluationConfig, _chunks, _ColumnState, _is_oom, _parse_mem
 _MINIMUM_WORKER_MEMORY_BYTES = 256_000_000
 _WORKER_MEMORY_FRACTION = 0.64
 _MAX_WORKER_THREADS = 4
-_REFERENCE_PREPARE_CONCURRENCY = 3
 
 
 @dataclass(frozen=True)
@@ -103,16 +103,13 @@ def _new_engine(
 
 
 def _prepare_engine(engine: _EvaluationEngine) -> list[str]:
-    engine._validate_quote_schema()
-    engine._validate_industry_schema()
     engine._states = engine._column_states()
+    pending = engine._pending_dates()
+    if not any(pending.values()):
+        return []
+    engine._validate_pending_inputs(pending)
     engine._create_calendar()
-    process_begin = max(
-        min(state.cutoff for state in engine._states),
-        engine.factor_range[0],
-    )
-    process_dates = [date for date in engine.signal_dates if process_begin <= date <= engine.mature_end]
-    return process_dates
+    return sorted(set().union(*pending.values()))
 
 
 def _prepare_worker_engine(
@@ -141,11 +138,11 @@ def _prepare_candidate_panel(
     project_root: Path,
     factor_source: str,
     factor_columns: tuple[str, ...],
+    reference_factors: tuple[str, ...],
     workspace: Path,
-    on_factor_batch_ready: Callable[[], None] | None = None,
-    on_candidate_panel_ready: Callable[[], None] | None = None,
-) -> tuple[str, str, tuple[str, ...]]:
-    started = time.perf_counter()
+    launch_workers: Callable[[], None],
+    initialize_workers: Callable[[], None],
+) -> tuple[str, tuple[str, ...]]:
     preparation_cfg = _preparation_config(cfg)
     storage = _new_storage(
         cfg=preparation_cfg,
@@ -160,116 +157,39 @@ def _prepare_candidate_panel(
             project_root=project_root,
             factor_source=factor_source,
             factor_columns=factor_columns,
-            reference_factors=(),
+            reference_factors=reference_factors,
         )
         process_dates = _prepare_engine(engine)
         if not process_dates:
-            raise ValueError(
-                "parallel evaluation range contains no materialized factor dates"
-            )
-        engine._prepare_shared_forward_returns(process_dates[0], process_dates[-1])
-        engine._create_factor_batch(
-            factor_columns,
-            process_dates[0],
-            process_dates[-1],
-        )
-        if on_factor_batch_ready is not None:
-            on_factor_batch_ready()
-        engine._prepare_factor_variants(
-            factor_columns,
-            process_begin=process_dates[0],
-            process_end=process_dates[-1],
-            materialize=False,
-        )
-        signal_dates = storage.sql_literal((workspace / "signal_dates.parquet").as_posix())
-        storage.execute(
-            f"""
-            COPY (
-                SELECT DISTINCT factor_column, variant, date FROM {engine._factor_variants_relation}
-            ) TO {signal_dates} (FORMAT PARQUET)
-            """
-        )
-        factor_column = storage.sql_literal(factor_columns[0])
-        storage.execute(
-            f"""
-            CREATE TEMP VIEW _parallel_eligible AS
-            SELECT
-                variants.date,
-                variants.code,
-                {factor_column} AS factor_column,
-                variants.variant AS variant,
-                variants.factor_value,
-                returns.portfolio_id,
-                returns.exit_date,
-                returns.gross_security_return
-            FROM {engine._factor_variants_relation} variants
-            JOIN {engine._forward_returns_relation} returns USING (date, code)
-            WHERE isfinite(returns.gross_security_return)
-              AND isfinite(variants.factor_value)
-            """
-        )
-        ranked_query = engine._ranked_positions_query("_parallel_eligible")
+            raise ValueError("parallel evaluation range contains no materialized factor dates")
         candidate_directory = workspace / "factor_candidates"
-        destination = storage.sql_literal(candidate_directory.as_posix())
-        storage.execute(
-            f"""
-            COPY (
-                WITH ranked AS (
-                    {ranked_query}
-                )
-                SELECT
-                    YEAR(date) AS candidate_year,
-                    date,
-                    code,
-                    variant,
-                    factor_value,
-                    factor_rank,
-                    return_rank,
-                    layer,
-                    sample_count,
-                    top_high_selected,
-                    top_low_selected
-                FROM ranked
-            ) TO {destination} (
-                FORMAT PARQUET,
-                COMPRESSION 'snappy',
-                ROW_GROUP_SIZE 122880,
-                PARTITION_BY (candidate_year)
-            )
-            """
-        )
-        if on_candidate_panel_ready is not None:
-            on_candidate_panel_ready()
-        candidate_glob = candidate_directory.as_posix() + "/candidate_year=*/*.parquet"
-        candidate_files = tuple(candidate_directory.rglob("*.parquet"))
-        if not candidate_files:
-            raise ValueError("parallel evaluation candidate panel is empty")
-        returns_directory = workspace / "security_returns"
-        storage.execute(
-            f"""
-            COPY (
-                SELECT
-                    YEAR(date) AS return_year,
-                    date,
-                    code,
-                    portfolio_id,
-                    exit_date,
-                    gross_security_return
-                FROM {engine._forward_returns_relation}
-                WHERE isfinite(gross_security_return)
-            ) TO {storage.sql_literal(returns_directory.as_posix())} (
-                FORMAT PARQUET,
-                COMPRESSION 'snappy',
-                ROW_GROUP_SIZE 122880,
-                PARTITION_BY (return_year)
-            )
-            """
-        )
-        returns_glob = returns_directory.as_posix() + "/return_year=*/*.parquet"
-        returns_files = tuple(returns_directory.rglob("*.parquet"))
-        if not returns_files:
-            raise ValueError("parallel evaluation security-return panel is empty")
-        return candidate_glob, returns_glob, tuple(process_dates)
+        candidate_directory.mkdir()
+        launch_workers()
+
+        def prepare_block(block: tuple[str, ...]) -> None:
+            begin, end = block[0], block[-1]
+            try:
+                engine._prepare_signal_exposures(begin, end)
+                engine._create_factor_batch(factor_columns, begin, end)
+                engine._prepare_factor_variants(factor_columns, process_begin=begin, process_end=end)
+                engine._create_factor_variants(factor_columns, context_begin=begin, block_end=end)
+                _copy_table(storage, "_factor_long", candidate_directory / f"{begin}.parquet")
+            except Exception as exc:
+                if not _is_oom(exc) or len(block) <= 1:
+                    raise
+                (candidate_directory / f"{begin}.parquet").unlink(missing_ok=True)
+                engine._clear_correlation_block()
+                midpoint = len(block) // 2
+                prepare_block(block[:midpoint])
+                prepare_block(block[midpoint:])
+            finally:
+                engine._clear_correlation_block()
+
+        batch_days = cfg.date_batch_days or engine.settings.single_column_date_batch_days
+        for block in _chunks(process_dates, batch_days):
+            prepare_block(tuple(block))
+        initialize_workers()
+        return candidate_directory.as_posix() + "/*.parquet", tuple(process_dates)
     finally:
         storage.close()
 
@@ -374,6 +294,7 @@ def _worker_config(
         cfg,
         factor_columns=tuple(cfg.factor_columns or ()),
         reference_factors=job.reference_factors,
+        tasks=("ic", "portfolio") if job.kind == "metrics" else ("correlation",),
         threads=worker_limit.threads,
         memory_limit=worker_limit.memory_limit,
         temp_directory=workspace / f"worker_{job.index}_spill",
@@ -407,75 +328,83 @@ def _copy_table(storage: FactorStorage, table: str, path: Path) -> None:
     )
 
 
+def _create_candidate_block(
+    storage: FactorStorage, candidate_glob: str, begin: str, end: str,
+) -> None:
+    source = storage.sql_literal(candidate_glob)
+    storage.execute(
+        f"""
+        CREATE OR REPLACE TEMP VIEW _factor_long AS
+        SELECT date, code, factor_column, variant, factor_value
+        FROM read_parquet({source})
+        WHERE date BETWEEN CAST({storage.sql_literal(begin)} AS DATE)
+                       AND CAST({storage.sql_literal(end)} AS DATE)
+        """
+    )
+
+
 def _run_metric_job(
     *,
     engine: _EvaluationEngine,
     storage: FactorStorage,
     process_dates: Sequence[str],
     candidate_glob: str,
-    returns_glob: str,
     shard_directory: Path,
-    signal_dates_path: Path,
 ) -> tuple[Path, Path]:
     engine._create_stage_tables()
-    signals = storage.sql_literal(signal_dates_path.as_posix())
-    source = storage.sql_literal(candidate_glob)
-    returns_source = storage.sql_literal(returns_glob)
-    factor_column = storage.sql_literal(engine.factor_columns[0])
-    batch_days = (
-        engine.cfg.date_batch_days or engine.settings.single_column_date_batch_days
-    )
+    batch_days = engine.cfg.date_batch_days or engine.settings.single_column_date_batch_days
+    settled_dates = tuple(day for day in process_dates if day <= engine.mature_end)
+
+    if settled_dates:
+        # Only this worker needs quote outcomes. Keep the reusable history on disk,
+        # and build disjoint calendar blocks independently of turnover lookbacks.
+        forward_directory = shard_directory / "forward_returns"
+        forward_directory.mkdir()
+
+        def prepare_forward_block(block: tuple[str, ...]) -> None:
+            begin, end = block[0], block[-1]
+            path = forward_directory / f"{begin}.parquet"
+            try:
+                engine._prepare_shared_forward_returns(begin, end, include_signal_exposures=False)
+                _copy_table(storage, engine._forward_returns_relation, path)
+            except Exception as exc:
+                if not _is_oom(exc) or len(block) <= 1:
+                    raise
+                path.unlink(missing_ok=True)
+                engine._drop_temp_relations(engine._forward_returns_relation, "_evaluation_quotes")
+                midpoint = len(block) // 2
+                prepare_forward_block(block[:midpoint])
+                prepare_forward_block(block[midpoint:])
+
+        for _, block in groupby(settled_dates, key=lambda day: engine._calendar_index[day] // batch_days):
+            prepare_forward_block(tuple(block))
+        engine._drop_temp_relations(engine._forward_returns_relation, "_evaluation_quotes")
+        source = storage.sql_literal((forward_directory / "*.parquet").as_posix())
+        storage.execute(
+            f"CREATE TEMP VIEW {engine._forward_returns_relation} AS SELECT * FROM read_parquet({source})"
+        )
 
     def process_block(block: tuple[str, ...]) -> None:
-        context_begin = engine._turnover_context_begin(block[0], engine.factor_columns)
+        begin, end = block[0], block[-1]
+        context_begin = engine._turnover_context_begin(begin, engine.factor_columns)
         try:
+            engine._create_forward_block(context_begin, end)
+            _create_candidate_block(storage, candidate_glob, context_begin, end)
             storage.execute("BEGIN TRANSACTION")
-            engine._drop_temp_relations(
-                "_ranked_positions",
-                "_portfolio_positions",
-            )
-            storage.execute(
-                f"""
-                CREATE TEMP TABLE _ranked_positions AS
-                SELECT
-                    candidate.date,
-                    candidate.code,
-                    {factor_column} AS factor_column,
-                    CAST(candidate.variant AS evaluation_variant) AS variant,
-                    candidate.factor_value,
-                    returns.portfolio_id,
-                    returns.exit_date,
-                    returns.gross_security_return,
-                    candidate.factor_rank,
-                    candidate.return_rank,
-                    candidate.layer,
-                    candidate.sample_count,
-                    candidate.top_high_selected,
-                    candidate.top_low_selected
-                FROM read_parquet({source}) candidate
-                JOIN (
-                    SELECT date, code, portfolio_id, exit_date, gross_security_return
-                    FROM read_parquet({returns_source})
-                    WHERE date
-                          BETWEEN CAST({storage.sql_literal(context_begin)} AS DATE)
-                              AND CAST({storage.sql_literal(block[-1])} AS DATE)
-                ) returns USING (date, code)
-                WHERE candidate.date
-                      BETWEEN CAST({storage.sql_literal(context_begin)} AS DATE)
-                          AND CAST({storage.sql_literal(block[-1])} AS DATE)
-                """
-            )
-            engine._insert_ic(block[0], block[-1])
+            engine._drop_temp_relations("_ranked_positions", "_portfolio_positions")
+            engine._insert_ic(begin, end)
+            engine._create_ranked_positions()
             engine._create_position_tables()
+            # Gap marks need actual quotes between the prior purchase and the mark.
             engine._insert_returns(
-                block[0], block[-1], signal_dates=f"SELECT * FROM read_parquet({signals})",
+                begin, end, signal_dates="SELECT DISTINCT factor_column, variant, date FROM _factor_long",
                 quotes_available=False,
             )
             storage.execute("COMMIT")
         except Exception as exc:
             try:
                 storage.execute("ROLLBACK")
-            except Exception:  # noqa: BLE001 - preserve the original OOM.
+            except Exception:  # noqa: BLE001 - preserve the original error.
                 pass
             if not _is_oom(exc) or len(block) <= 1:
                 raise
@@ -483,67 +412,13 @@ def _run_metric_job(
             process_block(block[:midpoint])
             process_block(block[midpoint:])
 
-    for values in _chunks(process_dates, batch_days):
-        process_block(tuple(values))
+    for block in _chunks(settled_dates, batch_days):
+        process_block(tuple(block))
     ic_path = shard_directory / "ic.parquet"
     returns_path = shard_directory / "returns.parquet"
     _copy_table(storage, "_evaluation_ic", ic_path)
     _copy_table(storage, "_evaluation_returns", returns_path)
     return ic_path, returns_path
-
-
-def _prepare_correlation_job(
-    *,
-    engine: _EvaluationEngine,
-    storage: FactorStorage,
-    begin: str,
-    end: str,
-    returns_glob: str,
-    shard_directory: Path,
-) -> None:
-    engine._prepare_reference_sources(
-        begin,
-        end,
-        materialize=False,
-    )
-    returns_source = storage.sql_literal(returns_glob)
-    storage.execute(
-        f"""
-        CREATE TEMP VIEW _forward_returns_block AS
-        SELECT date, code
-        FROM read_parquet({returns_source})
-        WHERE date BETWEEN CAST({storage.sql_literal(begin)} AS DATE)
-                       AND CAST({storage.sql_literal(end)} AS DATE)
-        """
-    )
-    engine._create_reference_block(begin, end, materialize=False)
-    reference_root = shard_directory / "reference_ranked"
-    storage.execute(
-        f"""
-        COPY (
-            SELECT
-                YEAR(date) AS reference_year,
-                date,
-                code,
-                reference_id,
-                reference_rank
-            FROM _reference_ranked
-        ) TO {storage.sql_literal(reference_root.as_posix())} (
-            FORMAT PARQUET,
-            COMPRESSION 'snappy',
-            ROW_GROUP_SIZE 122880,
-            PARTITION_BY (reference_year)
-        )
-        """
-    )
-    reference_glob = reference_root.as_posix() + "/reference_year=*/*.parquet"
-    storage.execute(
-        f"""
-        CREATE TEMP VIEW _prepared_reference_ranked AS
-        SELECT date, code, reference_id, reference_rank
-        FROM read_parquet({storage.sql_literal(reference_glob)})
-        """
-    )
 
 
 def _run_correlation_job(
@@ -555,60 +430,32 @@ def _run_correlation_job(
     shard_directory: Path,
 ) -> Path:
     engine._create_stage_tables()
-    source = storage.sql_literal(candidate_glob)
-    factor_column = storage.sql_literal(engine.factor_columns[0])
+    batch_days = engine.cfg.date_batch_days or engine.settings.single_column_date_batch_days
 
     def process_block(block: tuple[str, ...]) -> None:
+        begin, end = block[0], block[-1]
         try:
             storage.execute("BEGIN TRANSACTION")
-            engine._drop_temp_relations(
-                "_correlation_candidates",
-                "_reference_ranked",
-            )
-            storage.execute(
-                f"""
-                CREATE TEMP VIEW _correlation_candidates AS
-                SELECT
-                    date,
-                    code,
-                    {factor_column} AS factor_column,
-                    CAST(variant AS evaluation_variant) AS variant,
-                    factor_value,
-                    factor_rank
-                FROM read_parquet({source})
-                WHERE date
-                      BETWEEN CAST({storage.sql_literal(block[0])} AS DATE)
-                          AND CAST({storage.sql_literal(block[-1])} AS DATE)
-                """
-            )
-            storage.execute(
-                f"""
-                CREATE TEMP VIEW _reference_ranked AS
-                SELECT date, code, reference_id, reference_rank
-                FROM _prepared_reference_ranked
-                WHERE date
-                      BETWEEN CAST({storage.sql_literal(block[0])} AS DATE)
-                          AND CAST({storage.sql_literal(block[-1])} AS DATE)
-                """
-            )
-            engine._insert_correlations_from(
-                "_correlation_candidates",
-                block_begin=block[0],
-                block_end=block[-1],
-            )
+            _create_candidate_block(storage, candidate_glob, begin, end)
+            engine._prepare_reference_sources(begin, end, materialize=False)
+            engine._create_reference_block(begin, end)
+            engine._insert_correlations(begin, end)
             storage.execute("COMMIT")
         except Exception as exc:
             try:
                 storage.execute("ROLLBACK")
-            except Exception:  # noqa: BLE001 - preserve the original OOM.
+            except Exception:  # noqa: BLE001 - preserve the original error.
                 pass
             if not _is_oom(exc) or len(block) <= 1:
                 raise
             midpoint = len(block) // 2
             process_block(block[:midpoint])
             process_block(block[midpoint:])
+        finally:
+            engine._clear_correlation_block()
 
-    process_block(tuple(process_dates))
+    for block in _chunks(process_dates, batch_days):
+        process_block(tuple(block))
     path = shard_directory / "correlation.parquet"
     _copy_table(storage, "_evaluation_correlation", path)
     return path
@@ -659,10 +506,6 @@ def _waiting_worker_entry(
         shard_directory = workspace / "shards" / f"worker_{job.index}"
         shard_directory.mkdir(parents=True, exist_ok=True)
         _prepare_worker_engine(engine, workspace=shard_directory)
-        storage.execute(
-            "CREATE TYPE evaluation_variant AS ENUM "
-            "('raw', 'neutralized', 'rolling_mean')"
-        )
         result_queue.put(
             {
                 "kind": "ready",
@@ -674,74 +517,26 @@ def _waiting_worker_entry(
         message = task_queue.get()
         if message is None:
             return
-        if job.kind == "metrics":
-            kind, candidate_glob, returns_glob, process_dates = message
-            if kind != "run":
-                raise RuntimeError("metric worker expected a run message")
-            phase = "run"
-            started = time.perf_counter()
-            ic_path, returns_path = _run_metric_job(
-                engine=engine,
-                storage=storage,
-                process_dates=process_dates,
-                candidate_glob=candidate_glob,
-                returns_glob=returns_glob,
-                shard_directory=shard_directory,
-                signal_dates_path=workspace / "signal_dates.parquet",
-            )
-            result_queue.put(
-                {
-                    "kind": "completed",
-                    "job": job.index,
-                    "job_kind": job.kind,
-                    "paths": (ic_path.as_posix(), returns_path.as_posix()),
-                    "elapsed_seconds": time.perf_counter() - started,
-                }
-            )
-            return
-
-        kind, begin, end, returns_glob = message
-        if kind != "prepare":
-            raise RuntimeError("correlation worker expected a prepare message")
-        phase = "prepare"
-        prepared_at = time.perf_counter()
-        _prepare_correlation_job(
-            engine=engine,
-            storage=storage,
-            begin=begin,
-            end=end,
-            returns_glob=returns_glob,
-            shard_directory=shard_directory,
-        )
-        result_queue.put(
-            {
-                "kind": "prepared",
-                "job": job.index,
-                "job_kind": job.kind,
-                "elapsed_seconds": time.perf_counter() - prepared_at,
-            }
-        )
-        message = task_queue.get()
-        if message is None:
-            return
-        kind, candidate_glob, _returns_glob, process_dates = message
+        kind, candidate_glob, process_dates = message
         if kind != "run":
-            raise RuntimeError("correlation worker expected a run message")
+            raise RuntimeError("worker expected a run message")
         phase = "run"
         started = time.perf_counter()
-        correlation_path = _run_correlation_job(
+        run_job = _run_metric_job if job.kind == "metrics" else _run_correlation_job
+        result = run_job(
             engine=engine,
             storage=storage,
             process_dates=process_dates,
             candidate_glob=candidate_glob,
             shard_directory=shard_directory,
         )
+        paths = result if isinstance(result, tuple) else (result,)
         result_queue.put(
             {
                 "kind": "completed",
                 "job": job.index,
                 "job_kind": job.kind,
-                "paths": (correlation_path.as_posix(),),
+                "paths": tuple(path.as_posix() for path in paths),
                 "elapsed_seconds": time.perf_counter() - started,
             }
         )
@@ -860,7 +655,6 @@ def _run_jobs(
     *,
     jobs: Sequence[_ParallelJob],
     candidate_glob: str,
-    returns_glob: str,
     process_dates: tuple[str, ...],
     launch: _PrelaunchedJobs,
 ) -> dict[int, tuple[Path, ...]]:
@@ -917,76 +711,9 @@ def _run_jobs(
             job_index = int(event["job"])
             ready.add(job_index)
 
-        metric_job = next(job for job in jobs if job.kind == "metrics")
-        metric_payload = ("run", candidate_glob, returns_glob, process_dates)
         if failure is None:
-            launch.task_queues[metric_job.index].put(metric_payload)
-
-        correlation_jobs = tuple(job for job in jobs if job.kind == "correlation")
-        prepared: set[int] = set()
-        pending = list(correlation_jobs)
-        active: set[int] = set()
-
-        def fill_preparation_slots() -> None:
-            while pending and len(active) < _REFERENCE_PREPARE_CONCURRENCY:
-                job = pending.pop(0)
-                launch.task_queues[job.index].put(
-                    (
-                        "prepare",
-                        process_dates[0],
-                        process_dates[-1],
-                        returns_glob,
-                    )
-                )
-                active.add(job.index)
-
-        if failure is None:
-            fill_preparation_slots()
-        while len(prepared) < len(correlation_jobs) and failure is None:
-            try:
-                event = result_queue.get(timeout=0.5)
-            except queue.Empty:
-                dead = [
-                    job_index
-                    for job_index in active
-                    if not process_by_job[job_index].is_alive()
-                ]
-                if dead:
-                    failure = (
-                        "correlation workers exited during preparation: "
-                        + ", ".join(str(value) for value in dead)
-                    )
-                continue
-            if event.get("kind") == "failed":
-                failure = (
-                    f"worker {event['job']} ({event['job_kind']}) failed "
-                    f"during {event.get('phase', 'unknown')}: "
-                    f"{event['error']}"
-                )
-                break
-            if event.get("kind") == "completed":
-                job_index = int(event["job"])
-                if job_index != metric_job.index:
-                    failure = "correlation worker completed before its run barrier"
-                    break
-                completed[job_index] = tuple(
-                    Path(value) for value in event.get("paths", ())
-                )
-                continue
-            if event.get("kind") != "prepared":
-                failure = "worker reported completion before preparation barrier"
-                break
-            job_index = int(event["job"])
-            if job_index not in active:
-                failure = "worker reported preparation outside the active window"
-                break
-            active.remove(job_index)
-            prepared.add(job_index)
-            fill_preparation_slots()
-
-        if failure is None:
-            payload = ("run", candidate_glob, returns_glob, process_dates)
-            for job in correlation_jobs:
+            payload = ("run", candidate_glob, process_dates)
+            for job in jobs:
                 launch.task_queues[job.index].put(payload)
 
         while len(completed) < len(jobs) and failure is None:
@@ -1158,14 +885,15 @@ def run_parallel_single_column_evaluation(
 
     try:
         try:
-            candidate_glob, returns_glob, process_dates = _prepare_candidate_panel(
+            candidate_glob, process_dates = _prepare_candidate_panel(
                 cfg=cfg,
                 project_root=project_root,
                 factor_source=factor_source,
                 factor_columns=factor_columns,
+                reference_factors=reference_factors,
                 workspace=workspace,
-                on_factor_batch_ready=launch_workers,
-                on_candidate_panel_ready=initialize_workers,
+                launch_workers=launch_workers,
+                initialize_workers=initialize_workers,
             )
         except BaseException:
             if launch is not None:
@@ -1176,7 +904,6 @@ def run_parallel_single_column_evaluation(
         shards = _run_jobs(
             jobs=jobs,
             candidate_glob=candidate_glob,
-            returns_glob=returns_glob,
             process_dates=process_dates,
             launch=launch,
         )

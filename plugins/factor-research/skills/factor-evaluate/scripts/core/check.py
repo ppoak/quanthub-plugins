@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 from datetime import date, datetime
 from pathlib import Path
@@ -14,7 +15,34 @@ EVALUATION_FILES = {
     "returns": "returns.csv",
     "correlation": "correlation.csv",
 }
-PORTFOLIO_ACCOUNTING = "computed_signal_v3"
+BLOCKED_RATIO_COLUMNS = (
+    "buy_blocked_ratio",
+    "sell_blocked_ratio",
+    "top_buy_blocked_ratio",
+    "top_sell_blocked_ratio",
+)
+RETURNS_COLUMNS = (
+    "date",
+    "variant",
+    "portfolio_id",
+    "layer",
+    "gross_return",
+    "net_return_5bps",
+    "gross_return_nav",
+    "net_return_5bps_nav",
+    "turnover",
+    "holdings",
+    "observations",
+    "top_gross_return",
+    "top_net_return_5bps",
+    "top_gross_return_nav",
+    "top_net_return_5bps_nav",
+    "top_turnover",
+    "top_holdings",
+    "top_observations",
+    *BLOCKED_RATIO_COLUMNS,
+)
+PORTFOLIO_ACCOUNTING = "computed_signal_v4"
 PROGRESS_FILE = "evaluation_progress.json"
 PARAMETERS = {
     "begin", "train_end", "validation_end", "horizon_days", "execution_lag_days",
@@ -103,5 +131,10 @@ def check_evaluation_config(
         raise ValueError(f"evaluation periods are inconsistent: {column_dir}")
     if not evaluation_files_match(column_dir, config):
         raise ValueError(f"evaluation metric changed or is missing: {column_dir}")
+
+    returns_path = column_dir / EVALUATION_FILES["returns"]
+    with returns_path.open(encoding="utf-8", newline="") as stream:
+        if tuple(next(csv.reader(stream), ())) != RETURNS_COLUMNS:
+            raise ValueError(f"invalid returns.csv columns: {returns_path}")
 
     return config

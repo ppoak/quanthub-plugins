@@ -11,7 +11,7 @@ from typing import Iterable
 
 import matplotlib
 from factor_protocol import resolve_artifacts_root
-from .check import check_evaluation_config
+from .check import BLOCKED_RATIO_COLUMNS, check_evaluation_config
 
 matplotlib.use("Agg")
 
@@ -22,6 +22,7 @@ from matplotlib.axes import Axes
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
+from matplotlib.ticker import PercentFormatter
 
 VARIANT_ORDER = ("raw", "neutralized", "rolling_mean")
 VARIANT_COLORS = {
@@ -43,6 +44,7 @@ REQUIRED_RETURN_COLUMNS = {
     "turnover",
     "top_gross_return_nav",
     "top_net_return_5bps_nav",
+    *BLOCKED_RATIO_COLUMNS,
 }
 REQUIRED_CORRELATION_COLUMNS = {"date", "variant", "reference_factor", "correlation"}
 
@@ -109,8 +111,8 @@ def _load_inputs(
     for frame in (ic, returns, correlation):
         frame["date"] = pd.to_datetime(frame["date"], errors="coerce").dt.normalize()
         frame["variant"] = frame["variant"].astype(str)
-        frame.dropna(subset=["date"], inplace=True)
-    for column in ("layer", "portfolio_id"):
+    ic, returns, correlation = (frame.dropna(subset=["date"]) for frame in (ic, returns, correlation))
+    for column in ("layer", "portfolio_id", *BLOCKED_RATIO_COLUMNS):
         returns[column] = pd.to_numeric(returns[column], errors="coerce")
     return ic, returns, correlation, config
 
@@ -407,6 +409,36 @@ def _plot_top_nav(axes: Iterable[Axes], returns: pd.DataFrame) -> None:
         ax.legend(fontsize=8, loc="upper left")
 
 
+def _plot_trade_restrictions(axes: Iterable[Axes], returns: pd.DataFrame) -> None:
+    daily = (
+        returns.groupby(["aligned_date", "variant", "portfolio_id"], observed=True)
+        .agg(
+            buy_blocked_ratio=("buy_blocked_ratio", "mean"),
+            sell_blocked_ratio=("sell_blocked_ratio", "mean"),
+            top_buy_blocked_ratio=("top_buy_blocked_ratio", "first"),
+            top_sell_blocked_ratio=("top_sell_blocked_ratio", "first"),
+        )
+        .groupby(["aligned_date", "variant"], observed=True).mean()
+        .reset_index()
+    )
+    styles = (
+        ("Layer mean buy", "#1f77b4", "-"),
+        ("Layer mean sell", "#d62728", "-"),
+        ("Top buy", "#1f77b4", "--"),
+        ("Top sell", "#d62728", "--"),
+    )
+    for ax, variant in zip(axes, _variant_values(daily)):
+        series = daily.loc[daily["variant"] == variant].sort_values("aligned_date")
+        for column, (label, color, linestyle) in zip(BLOCKED_RATIO_COLUMNS, styles):
+            ax.plot(series["aligned_date"], series[column], label=label, color=color, linestyle=linestyle)
+        ax.set_title(f"{variant}: aligned trade restrictions")
+        ax.set_ylabel("Blocked ratio")
+        ax.set_ylim(0, 1)
+        ax.yaxis.set_major_formatter(PercentFormatter(1))
+        ax.grid(axis="y", alpha=0.2)
+        ax.legend(ncol=2, fontsize=8, loc="upper left")
+
+
 def _plot_correlation(ax: Axes, correlation: pd.DataFrame) -> None:
     grouped = (
         correlation.groupby(["variant", "reference_factor"], observed=True)[
@@ -479,11 +511,11 @@ def build_figure(
         raise ValueError("the selected window has incomplete evaluation data")
 
     has_correlation = not filtered_correlation.empty
-    row_count = 6 if has_correlation else 5
-    height_ratios = [1.3, 1.45, 1.6, 1.35, 1.4]
+    row_count = 7 if has_correlation else 6
+    height_ratios = [1.3, 1.45, 1.6, 1.35, 1.4, 1.35]
     if has_correlation:
         height_ratios.append(1.35)
-    figure = plt.figure(figsize=(24, 32), facecolor="white")
+    figure = plt.figure(figsize=(24, 37), facecolor="white")
     grid = GridSpec(
         row_count,
         1,
@@ -515,8 +547,12 @@ def build_figure(
     top_axes = [figure.add_subplot(top_grid[0, index]) for index in range(3)]
     _plot_top_nav(top_axes, aligned_returns)
 
+    restriction_grid = grid[5, 0].subgridspec(1, 3, wspace=0.2)
+    restriction_axes = [figure.add_subplot(restriction_grid[0, index]) for index in range(3)]
+    _plot_trade_restrictions(restriction_axes, aligned_returns)
+
     if has_correlation:
-        correlation_axis = figure.add_subplot(grid[5, 0])
+        correlation_axis = figure.add_subplot(grid[6, 0])
         _plot_correlation(correlation_axis, filtered_correlation)
 
     figure.suptitle(

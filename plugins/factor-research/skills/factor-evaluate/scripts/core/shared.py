@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 import duckdb
-from .check import EVALUATION_FILES, evaluation_files, evaluation_files_match
+from .check import EVALUATION_FILES, RETURNS_COLUMNS, evaluation_files, evaluation_files_match
 from factor_protocol.artifacts import (
     read_config,
     replace_column_directory,
@@ -260,26 +260,6 @@ CORRELATION_COLUMNS = (
     "correlation",
     "observations",
 )
-RETURNS_COLUMNS = (
-    "date",
-    "variant",
-    "portfolio_id",
-    "layer",
-    "gross_return",
-    "net_return_5bps",
-    "gross_return_nav",
-    "net_return_5bps_nav",
-    "turnover",
-    "holdings",
-    "observations",
-    "top_gross_return",
-    "top_net_return_5bps",
-    "top_gross_return_nav",
-    "top_net_return_5bps_nav",
-    "top_turnover",
-    "top_holdings",
-    "top_observations",
-)
 EVALUATION_COLUMNS = {
     "ic": IC_COLUMNS,
     "returns": RETURNS_COLUMNS,
@@ -325,6 +305,12 @@ _STAGE_TABLE_DEFINITIONS = {
         "top_low_turnover DOUBLE",
         "top_low_holdings BIGINT",
         "top_low_observations BIGINT",
+        "buy_blocked_ratio DOUBLE",
+        "sell_blocked_ratio DOUBLE",
+        "top_high_buy_blocked_ratio DOUBLE",
+        "top_high_sell_blocked_ratio DOUBLE",
+        "top_low_buy_blocked_ratio DOUBLE",
+        "top_low_sell_blocked_ratio DOUBLE",
     ),
     "_evaluation_correlation": (
         "factor_column VARCHAR",
