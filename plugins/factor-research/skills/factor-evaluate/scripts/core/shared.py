@@ -474,7 +474,7 @@ def _chunks(values: Sequence[Any], size: int) -> Iterable[Sequence[Any]]:
 
 def _is_oom(exc: BaseException) -> bool:
     return (
-        isinstance(exc, duckdb.OutOfMemoryException)
+        isinstance(exc, (duckdb.OutOfMemoryException, MemoryError))
         or "out of memory" in str(exc).lower()
     )
 

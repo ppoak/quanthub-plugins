@@ -89,6 +89,6 @@ uv run --locked python "<path-to-skill>/scripts/run_evaluate.py" --factor-data a
 
 - 代码、数据或验证记录不一致：核对包名与目录；按原因重新 Calculate 或 Validate 后再评估。
 - 日期不足或缺少输入：检查行情、行业、参考因子及评估区间，行情需覆盖收益退出日。可结算信号日缺少行业映射时会指出日期并停止，补齐后再运行，避免把缺少中性化样本的结果当作完整评估。
-- 结果缺失、文件损坏或计算口径变化：根据报错恢复结果，或重新运行完整 Evaluate。生产目录的增量更新由 Factor Update 报告原因。
+- 结果缺失、文件损坏或输入参数不一致：根据报错恢复结果，或重新运行完整 Evaluate。生产目录的增量更新由 Factor Update 报告原因。
 - 内存或临时空间不足：降低 `--workers`、`--threads` 或批次大小，检查临时目录空间。
 - 绘图或 README 更新失败：先用 `--operation check` 检查结果，再核对绘图依赖、总览图、README 模板标记和文件写入权限。

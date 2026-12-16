@@ -8,7 +8,7 @@ from .shared import (
     duckdb,
 )
 
-from .ic import _IcMixin
+from .ic import _IcMixin, _sections
 from .portfolio import _PortfolioMixin
 from .correlation import _CorrelationMixin
 
@@ -160,21 +160,20 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         process_end: str,
         *,
         include_signal_exposures: bool = True,
+        reuse_window: bool = False,
     ) -> None:
         """Materialize fixed-horizon quote outcomes for one date block."""
-        context_begin = (
-            self._factor_context_begin(process_begin) if include_signal_exposures else process_begin
-        )
-        context_seq = self._calendar_index[context_begin] + 1
+        context_seq = self._calendar_index[process_begin] + 1
         end_seq = self._calendar_index[process_end] + 1
         last_quote_seq = min(
             end_seq + self.cfg.execution_lag_days + self.cfg.horizon_days,
             len(self.quote_dates),
         )
         self._drop_temp_relations("_forward_returns_block", self._forward_returns_relation)
-        quote_begin = context_begin if include_signal_exposures else self.quote_dates[
-            context_seq - 1 + self.cfg.execution_lag_days
-        ]
+        if include_signal_exposures:
+            quote_begin = process_begin if reuse_window else self._factor_context_begin(process_begin)
+        else:
+            quote_begin = self.quote_dates[context_seq - 1 + self.cfg.execution_lag_days]
         self._prepare_quote_block(
             quote_begin, self.quote_dates[last_quote_seq - 1], include_execution=True,
         )
@@ -259,12 +258,14 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         columns: Sequence[str],
         begin: str,
         end: str,
+        *,
+        reuse_window: bool = False,
     ) -> None:
         """Unpivot one factor-column batch for the active date block."""
 
         if not columns:
             return
-        factor_begin = max(self._factor_context_begin(begin), self.factor_range[0])
+        factor_begin = max(begin if reuse_window else self._factor_context_begin(begin), self.factor_range[0])
         source = self.storage.partition_scan_sql(
             self.factor_source,
             begin=min(factor_begin, self.factor_range[1]),
@@ -281,10 +282,7 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
             raise ValueError(
                 f"factor columns are missing from {self.factor_source}: {', '.join(missing)}"
             )
-        self._drop_temp_relations(
-            self._factor_batch_relation,
-            "_evaluation_factor_wide",
-        )
+        self._drop_temp_relations(self._factor_batch_relation)
         industry_source = self.storage.partition_scan_sql(
             "industry_mapping",
             begin=factor_begin,
@@ -298,9 +296,7 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         industry_column = self.storage.identifier(
             self.cfg.neutralization_industry_level
         )
-        self.storage.execute(
-            f"""
-            CREATE TEMP TABLE _evaluation_factor_wide AS
+        wide = f"""
             WITH quote_exposure AS (
                 SELECT
                     date,
@@ -338,7 +334,6 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                   BETWEEN CAST({self.storage.sql_literal(factor_begin)} AS DATE)
                                 AND CAST({self.storage.sql_literal(end)} AS DATE)
             """
-        )
         identifiers = ", ".join(self.storage.identifier(column) for column in columns)
         self.storage.execute(
             f"""
@@ -351,17 +346,14 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                 value_column AS factor_column,
                 CAST(value AS DOUBLE) AS factor_value
             FROM (
-                UNPIVOT (
-                    SELECT date, code, log_market_cap, industry_code, {identifiers}
-                    FROM _evaluation_factor_wide
-                )
+                UNPIVOT ({wide})
                 ON {identifiers}
                 INTO NAME value_column VALUE value
             )
             WHERE isfinite(CAST(value AS DOUBLE))
             """
         )
-        self._drop_temp_relations("_evaluation_factor_wide")
+
 
     def _process_date_block(
         self,
@@ -374,8 +366,6 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         try:
             if "ic" in self.tasks or "portfolio" in self.tasks:
                 self._create_forward_block(context_begin, dates[-1])
-            if "correlation" in self.tasks and self._block_has_metric("correlation", columns, dates[-1]):
-                self._create_reference_block(dates[0], dates[-1])
             self._process_column_batch_with_retry(
                 tuple(columns),
                 dates=dates,
@@ -388,16 +378,20 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
             # every result for this date/column block before retrying both
             # halves so an OOM can never create duplicates or partial dates.
             self._delete_block_results(dates, columns)
-            midpoint = len(dates) // 2
-            self._process_date_block(dates[:midpoint], columns, context_begin)
-            self._process_date_block(dates[midpoint:], columns, context_begin)
+        else:
+            return
+        # Leave the exception scope before retrying so failed panels are released.
+        midpoint = len(dates) // 2
+        self._process_date_block(dates[:midpoint], columns, context_begin)
+        self._process_date_block(dates[midpoint:], columns, context_begin)
 
     def _process_factor_date_block(
         self,
         dates: tuple[str, ...],
         columns: Sequence[str],
-    ) -> None:
-        """Build factor variants only for one bounded date block."""
+        window: tuple[str, int] | None = None,
+    ) -> tuple[str, int] | None:
+        """Carry only the rolling and turnover lookback between adjacent blocks."""
 
         if not dates or not columns:
             return
@@ -407,23 +401,28 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         )
         try:
             context_begin = self._turnover_context_begin(dates[0], columns)
-            self._prepare_shared_forward_returns(context_begin, dates[-1])
-            if "correlation" in self.tasks and self._block_has_metric("correlation", columns, dates[-1]):
-                self._prepare_reference_sources(dates[0], dates[-1])
-            self._create_factor_batch(columns, context_begin, dates[-1])
+            first = self._factor_context_begin(context_begin)
+            reuse = window is not None and window[0] <= first and window[1] + 1 == self._calendar_index[dates[0]]
+            self._prepare_shared_forward_returns(context_begin, dates[-1], reuse_window=reuse)
+            self._create_factor_batch(columns, dates[0] if reuse else context_begin, dates[-1], reuse_window=reuse)
             self._prepare_factor_variants(
-                columns,
-                process_begin=context_begin,
-                process_end=dates[-1],
+                columns, process_begin=context_begin, process_end=dates[-1], reuse_window=reuse,
             )
             self._process_date_block(dates, columns, context_begin)
+            last = self._calendar_index[dates[-1]]
+            keep = self.cfg.rolling_mean_days - 1 + self.cfg.horizon_days
+            tail = max(first, self.quote_dates[max(0, last - keep + 1)])
+            self.storage.execute(f"""
+                CREATE OR REPLACE TEMP TABLE _factor_window AS
+                SELECT date, code, factor_column, raw, neutralized
+                FROM {self._factor_variants_relation} WHERE date >= ?
+            """, [tail])
+            return tail, last
         except Exception as exc:
             if not _is_oom(exc) or len(dates) <= 1:
                 raise
             self._delete_block_results(dates, columns)
-            midpoint = len(dates) // 2
-            self._process_factor_date_block(dates[:midpoint], columns)
-            self._process_factor_date_block(dates[midpoint:], columns)
+            self._drop_temp_relations("_factor_window")
         finally:
             self._drop_temp_relations(
                 self._factor_batch_relation,
@@ -431,12 +430,10 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                 self._forward_returns_relation,
                 "_evaluation_quotes",
                 "_forward_returns_block",
-                "_reference_long",
-                "_reference_labels",
-                *(spec[0] for spec in self._reference_specs),
             )
-            self._reference_specs = ()
-            self._reference_labels = ()
+        midpoint = len(dates) // 2
+        self._process_factor_date_block(dates[:midpoint], columns)
+        self._process_factor_date_block(dates[midpoint:], columns)
 
 
     def _delete_block_results(
@@ -500,22 +497,13 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                 self.storage.execute("ROLLBACK")
             except duckdb.Error:
                 pass
-            if not _is_oom(exc):
+            if not _is_oom(exc) or len(columns) <= 1:
                 raise
-            if len(columns) > 1:
-                midpoint = len(columns) // 2
-                self._process_column_batch_with_retry(
-                    columns[:midpoint],
-                    dates=dates,
-                    context_begin=context_begin,
-                )
-                self._process_column_batch_with_retry(
-                    columns[midpoint:],
-                    dates=dates,
-                    context_begin=context_begin,
-                )
-                return
-            raise
+        else:
+            return
+        midpoint = len(columns) // 2
+        for half in (columns[:midpoint], columns[midpoint:]):
+            self._process_column_batch_with_retry(half, dates=dates, context_begin=context_begin)
 
     def _prepare_factor_variants(
         self,
@@ -523,18 +511,22 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         *,
         process_begin: str,
         process_end: str,
-        materialize: bool = True,
+        reuse_window: bool = False,
     ) -> None:
         """Materialize every required factor variant for the active block."""
 
         factor_columns = _sql_list(self.storage, tuple(columns))
         factor_context_begin = self._factor_context_begin(process_begin)
         rolling_preceding = max(self.cfg.rolling_mean_days - 1, 0)
-        relation_kind = "TABLE" if materialize else "VIEW"
+        history = "" if not reuse_window else f"""
+                UNION ALL
+                SELECT date, code, factor_column, raw, neutralized FROM _factor_window
+                WHERE date >= CAST({self.storage.sql_literal(factor_context_begin)} AS DATE)
+        """
         self._drop_temp_relations(self._factor_variants_relation)
         self.storage.execute(
             f"""
-            CREATE TEMP {relation_kind} {self._factor_variants_relation} AS
+            CREATE TEMP TABLE {self._factor_variants_relation} AS
             WITH raw AS (
                 SELECT
                     date,
@@ -601,6 +593,7 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                 FROM centered
                 LEFT JOIN beta_stats beta
                   USING (factor_column, date)
+                {history}
             ),
             rolling_values AS (
                 SELECT
@@ -612,37 +605,10 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
                     ) AS rolling_value
                 FROM neutralized_values neutralized
                 JOIN _evaluation_calendar calendar USING (date)
-            ),
-            variants AS (
-                SELECT
-                    date,
-                    code,
-                    factor_column,
-                    'raw' AS variant,
-                    factor_value AS factor_value
-                FROM raw
-                UNION ALL
-                SELECT
-                    date,
-                    code,
-                    factor_column,
-                    'neutralized' AS variant,
-                    neutralized_value AS factor_value
-                FROM rolling_values
-                WHERE isfinite(neutralized_value)
-                UNION ALL
-                SELECT
-                    date,
-                    code,
-                    factor_column,
-                    'rolling_mean' AS variant,
-                    rolling_value AS factor_value
-                FROM rolling_values
-                WHERE isfinite(rolling_value)
             )
-            SELECT date, code, factor_column, variant, factor_value
-            FROM variants
-            WHERE isfinite(factor_value)
+            SELECT date, code, factor_column, factor_value AS raw,
+                   neutralized_value AS neutralized, rolling_value AS rolling_mean
+            FROM rolling_values
             """
         )
 
@@ -658,8 +624,8 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
         factor_columns = _sql_list(self.storage, tuple(columns))
         self.storage.execute(
             f"""
-            CREATE TEMP VIEW _factor_long AS
-            SELECT date, code, factor_column, variant, factor_value
+            CREATE OR REPLACE TEMP VIEW _factor_panel AS
+            SELECT date, code, factor_column, raw, neutralized, rolling_mean
             FROM {self._factor_variants_relation}
             WHERE factor_column IN ({factor_columns})
               AND date BETWEEN CAST({self.storage.sql_literal(context_begin)} AS DATE)
@@ -667,122 +633,36 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
             """
         )
 
-    def _create_ranked_positions(self) -> None:
-        """Rank all finite signals with a mature schedule, even if quotes are absent."""
-
+    def _insert_settled_metrics(
+        self, begin: str, end: str, *, ic: bool, portfolio: bool, quotes_available: bool = True,
+    ) -> None:
+        """Align mature signals once. Only IC conditions on future eligibility."""
         lag = self.cfg.execution_lag_days
         horizon = self.cfg.horizon_days
-        self.storage.execute(
-            f"""
-            CREATE TEMP VIEW _position_targets AS
-            SELECT factor.*,
-                   CAST(1 + MOD(signal.calendar_seq + {lag} - 1, {horizon}) AS INTEGER)
-                       AS portfolio_id,
-                   exit.date AS exit_date,
-                   COALESCE(returns.gross_security_return, 0.0) AS gross_security_return,
-                   COALESCE(returns.buy_blocked, TRUE) AS buy_blocked,
-                   COALESCE(returns.sell_blocked, FALSE) AS sell_blocked
-            FROM _factor_long factor
+        columns = _sql_list(self.storage, self.factor_columns)
+        column_id = f"list_position([{columns}], f.factor_column)" if len(self.factor_columns) > 1 else "1"
+        fields = """
+                f.code, signal.calendar_seq,
+                COALESCE(r.gross_security_return, 0.0) AS gross_security_return,
+                COALESCE(r.buy_blocked, TRUE) AS buy_blocked,
+                COALESCE(r.sell_blocked, FALSE) AS sell_blocked,
+        """ if portfolio else ""
+        order = ", f.code" if portfolio else ""
+        data = self.storage.execute(f"""
+            SELECT {column_id} AS column_id, f.date, f.raw, f.neutralized, f.rolling_mean,
+                   {fields} r.ic_security_return, exit.date AS exit_date, cutoff.ic AS ic_begin
+            FROM _factor_panel f
             JOIN _evaluation_calendar signal USING (date)
-            JOIN _evaluation_calendar exit
-              ON exit.calendar_seq = signal.calendar_seq + {lag + horizon}
-            LEFT JOIN _forward_returns_block returns
-              ON returns.date = factor.date AND returns.code = factor.code
-            """
-        )
-        self.storage.execute(
-            "CREATE TEMP TABLE _ranked_positions AS "
-            + self._ranked_positions_query("_position_targets")
-        )
-        self.storage.execute("DROP VIEW _position_targets")
-
-    def _ranked_positions_query(self, target_relation: str) -> str:
-        """Return the canonical ranking query for complete target cross-sections."""
-
-        quantiles = int(self.cfg.quantiles)
-        fraction = float(self.cfg.top_percentile) / 100.0
-        top_count_sql = (
-            f"GREATEST(1, CAST(CEIL(sample_count * {fraction:.12g}) AS BIGINT))"
-        )
-        targets = self.storage.identifier(target_relation)
-        return f"""
-            WITH ordered AS (
-                SELECT
-                    targets.*,
-                    ROW_NUMBER() OVER (
-                        PARTITION BY factor_column, variant, date
-                        ORDER BY factor_value, code
-                    ) AS factor_order,
-                    COUNT(*) OVER (
-                        PARTITION BY factor_column, variant, date
-                    ) AS sample_count,
-                    RANK() OVER (
-                        PARTITION BY factor_column, variant, date
-                        ORDER BY factor_value
-                    ) AS factor_rank_base,
-                    COUNT(*) OVER (
-                        PARTITION BY factor_column, variant, date
-                        ORDER BY factor_value
-                        RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                    ) AS factor_rank_end,
-                    RANK() OVER (
-                        PARTITION BY factor_column, variant, date
-                        ORDER BY gross_security_return
-                    ) AS return_rank_base,
-                    COUNT(*) OVER (
-                        PARTITION BY factor_column, variant, date
-                        ORDER BY gross_security_return
-                        RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                    ) AS return_rank_end
-                FROM {targets} targets
-            )
-            SELECT
-                date,
-                code,
-                factor_column,
-                variant,
-                factor_value,
-                portfolio_id,
-                exit_date,
-                gross_security_return,
-                CAST(
-                    (factor_rank_base + factor_rank_end) / 2.0
-                    AS DOUBLE
-                ) AS factor_rank,
-                CAST(
-                    (return_rank_base + return_rank_end) / 2.0
-                    AS DOUBLE
-                ) AS return_rank,
-                CAST(
-                    CASE
-                        WHEN factor_order <= (
-                            FLOOR(sample_count / {quantiles}) + 1
-                        ) * MOD(sample_count, {quantiles})
-                        THEN CEIL(
-                            factor_order / (
-                                FLOOR(sample_count / {quantiles}) + 1
-                            )
-                        )
-                        ELSE MOD(sample_count, {quantiles}) + CEIL(
-                            (
-                                factor_order
-                                - (FLOOR(sample_count / {quantiles}) + 1)
-                                  * MOD(sample_count, {quantiles})
-                            ) / NULLIF(FLOOR(sample_count / {quantiles}), 0)
-                        )
-                    END AS INTEGER
-                ) AS layer,
-                sample_count,
-                (
-                    sample_count
-                    - factor_rank_end
-                    + (factor_order - factor_rank_base + 1)
-                ) <= {top_count_sql} AS top_high_selected,
-                factor_order <= {top_count_sql} AS top_low_selected,
-                buy_blocked,
-                sell_blocked
-            FROM ordered
-            """
+            JOIN _evaluation_calendar exit ON exit.calendar_seq = signal.calendar_seq + {lag + horizon}
+            JOIN _evaluation_cutoffs cutoff USING (factor_column)
+            LEFT JOIN _forward_returns_block r ON r.date = f.date AND r.code = f.code
+            ORDER BY column_id, f.date {order}
+        """).fetchnumpy()
+        sections = _sections(data)
+        if ic:
+            self._insert_ic(begin, end, data, sections)
+        if portfolio:
+            self._insert_returns(begin, end, data, sections, quotes_available=quotes_available)
 
     def _process_column_batch(
         self,
@@ -794,24 +674,15 @@ class _EvaluationComputeMixin(_IcMixin, _PortfolioMixin, _CorrelationMixin):
     ) -> None:
         if not self._active_factor_batch:
             raise RuntimeError("factor batch relation is not prepared")
-        self._drop_temp_relations(
-            "_factor_long",
-            "_ranked_positions",
-            "_portfolio_positions",
-        )
+        self._drop_temp_relations("_factor_panel")
         self._create_factor_variants(
             columns,
             context_begin=context_begin,
             block_end=block_end,
         )
-        if ("ic" in self.tasks or "portfolio" in self.tasks) and self._block_has_metric("ic", columns, block_end):
-            self._insert_ic(block_begin, block_end)
-        if "portfolio" in self.tasks and self._block_has_metric("returns", columns, block_end):
-            self._create_ranked_positions()
-            self._create_position_tables()
-            self._insert_returns(
-                block_begin, block_end,
-                signal_dates="SELECT DISTINCT factor_column, variant, date FROM _factor_long",
-            )
+        ic = self._block_has_metric("ic", columns, block_end)
+        portfolio = self._block_has_metric("returns", columns, block_end)
+        if ic or portfolio:
+            self._insert_settled_metrics(block_begin, block_end, ic=ic, portfolio=portfolio)
         if "correlation" in self.tasks and self._block_has_metric("correlation", columns, block_end):
             self._insert_correlations(block_begin, block_end)

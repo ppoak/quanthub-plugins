@@ -173,7 +173,7 @@ def _prepare_candidate_panel(
                 engine._create_factor_batch(factor_columns, begin, end)
                 engine._prepare_factor_variants(factor_columns, process_begin=begin, process_end=end)
                 engine._create_factor_variants(factor_columns, context_begin=begin, block_end=end)
-                _copy_table(storage, "_factor_long", candidate_directory / f"{begin}.parquet")
+                _copy_table(storage, "_factor_panel", candidate_directory / f"{begin}.parquet")
             except Exception as exc:
                 if not _is_oom(exc) or len(block) <= 1:
                     raise
@@ -334,8 +334,8 @@ def _create_candidate_block(
     source = storage.sql_literal(candidate_glob)
     storage.execute(
         f"""
-        CREATE OR REPLACE TEMP VIEW _factor_long AS
-        SELECT date, code, factor_column, variant, factor_value
+        CREATE OR REPLACE TEMP VIEW _factor_panel AS
+        SELECT date, code, factor_column, raw, neutralized, rolling_mean
         FROM read_parquet({source})
         WHERE date BETWEEN CAST({storage.sql_literal(begin)} AS DATE)
                        AND CAST({storage.sql_literal(end)} AS DATE)
@@ -391,15 +391,7 @@ def _run_metric_job(
             engine._create_forward_block(context_begin, end)
             _create_candidate_block(storage, candidate_glob, context_begin, end)
             storage.execute("BEGIN TRANSACTION")
-            engine._drop_temp_relations("_ranked_positions", "_portfolio_positions")
-            engine._insert_ic(begin, end)
-            engine._create_ranked_positions()
-            engine._create_position_tables()
-            # Gap marks need actual quotes between the prior purchase and the mark.
-            engine._insert_returns(
-                begin, end, signal_dates="SELECT DISTINCT factor_column, variant, date FROM _factor_long",
-                quotes_available=False,
-            )
+            engine._insert_settled_metrics(begin, end, ic=True, portfolio=True, quotes_available=False)
             storage.execute("COMMIT")
         except Exception as exc:
             try:
@@ -408,9 +400,11 @@ def _run_metric_job(
                 pass
             if not _is_oom(exc) or len(block) <= 1:
                 raise
-            midpoint = len(block) // 2
-            process_block(block[:midpoint])
-            process_block(block[midpoint:])
+        else:
+            return
+        midpoint = len(block) // 2
+        process_block(block[:midpoint])
+        process_block(block[midpoint:])
 
     for block in _chunks(settled_dates, batch_days):
         process_block(tuple(block))
@@ -437,8 +431,6 @@ def _run_correlation_job(
         try:
             storage.execute("BEGIN TRANSACTION")
             _create_candidate_block(storage, candidate_glob, begin, end)
-            engine._prepare_reference_sources(begin, end, materialize=False)
-            engine._create_reference_block(begin, end)
             engine._insert_correlations(begin, end)
             storage.execute("COMMIT")
         except Exception as exc:
@@ -448,11 +440,13 @@ def _run_correlation_job(
                 pass
             if not _is_oom(exc) or len(block) <= 1:
                 raise
-            midpoint = len(block) // 2
-            process_block(block[:midpoint])
-            process_block(block[midpoint:])
+        else:
+            return
         finally:
             engine._clear_correlation_block()
+        midpoint = len(block) // 2
+        process_block(block[:midpoint])
+        process_block(block[midpoint:])
 
     for block in _chunks(process_dates, batch_days):
         process_block(tuple(block))
