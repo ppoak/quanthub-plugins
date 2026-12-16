@@ -28,49 +28,39 @@ class _EvaluationStateMixin:
         return self.coverage.pending_dates(cutoffs, self.reference_factors)
 
     def _validate_pending_inputs(self, pending: Mapping[str, Sequence[str]]) -> None:
-        end = max((dates[-1] for dates in pending.values() if dates), default="")
-        if end:
-            self._validate_quote_schema(settled=bool(pending.get("ic") or pending.get("returns")), end=end)
-            self.coverage.validate_pending_industry(pending, self.cfg.rolling_mean_days)
-            self._validate_industry_schema()
-
-    def _validate_quote_schema(self, *, settled: bool, end: str | None = None) -> None:
-        source = self.storage.partition_scan_sql(
-            "quotes_day", begin=self.begin, end=self.coverage.market_end if settled else end or self.process_end,
-        )
-        columns = {
-            row[0]
-            for row in self.storage.execute(
-                f"DESCRIBE SELECT * FROM {source}"
-            ).fetchall()
-        }
+        dates = [days[0] for days in pending.values() if days]
+        if not dates:
+            return
+        first = min(dates)
+        settled = bool(pending.get("ic") or pending.get("returns"))
+        end = self.coverage.market_end if settled else max(days[-1] for days in pending.values() if days)
         required = {"date", "code", "close", "total_shares"}
         if settled:
             required.update((self.cfg.price_col, "st", "suspended", "limit_up_post", "limit_down_post"))
             if self.cfg.price_col != "open_post":
                 required.add("volume")
-        missing = sorted(required - columns)
-        if missing:
-            raise ValueError(
-                "quotes_day is missing required evaluation columns: "
-                + ", ".join(missing)
-            )
+        self._validate_columns("quotes_day", required, first, end)
+        self.coverage.validate_pending_industry(pending, self.cfg.rolling_mean_days)
+        self._validate_columns("industry_mapping", {"date", "code", self.cfg.neutralization_industry_level}, first)
 
-    def _validate_industry_schema(self) -> None:
-        source = self.storage._table_scan_source("industry_mapping")
-        columns = {
-            row[0]
-            for row in self.storage.execute(
-                f"DESCRIBE SELECT * FROM {source}"
-            ).fetchall()
-        }
-        required = {"date", "code", self.cfg.neutralization_industry_level}
-        missing = sorted(required - columns)
+    def _validate_columns(self, table: str, required: set[str], first: str, end: str | None = None) -> None:
+        # A complete partition proves inclusion in the schema union. If fields
+        # arrived later, check the original union before reporting them missing.
+        def columns(source):
+            return {row[0] for row in self.storage.execute(f"DESCRIBE SELECT * FROM {source}").fetchall()}
+
+        try:
+            probe = self.storage.partition_scan_sql(table, begin=first, end=first)
+        except FileNotFoundError:
+            pass
+        else:
+            if required <= columns(probe):
+                return
+        source = (self.storage.partition_scan_sql(table, begin=self.begin, end=end)
+                  if end else self.storage._table_scan_source(table))
+        missing = sorted(required - columns(source))
         if missing:
-            raise ValueError(
-                "industry_mapping is missing required evaluation columns: "
-                + ", ".join(missing)
-            )
+            raise ValueError(f"{table} is missing required evaluation columns: {', '.join(missing)}")
 
     def _semantic_parameters(self) -> dict[str, Any]:
         return {
@@ -156,9 +146,9 @@ class _EvaluationStateMixin:
             """
         )
         computed = set(self.signal_dates)
-        self.storage.executemany(
-            "INSERT INTO _evaluation_calendar VALUES (?, ?, ?)",
-            [(day, index + 1, day in computed) for index, day in enumerate(self.quote_dates)],
+        self.storage.execute(
+            "INSERT INTO _evaluation_calendar SELECT unnest(?), generate_subscripts(?, 1), unnest(?)",
+            [self.quote_dates, self.quote_dates, [day in computed for day in self.quote_dates]],
         )
         self.storage.execute(
             """

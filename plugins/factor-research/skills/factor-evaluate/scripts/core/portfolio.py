@@ -1,6 +1,35 @@
 from __future__ import annotations
 
+import math
+from decimal import Decimal
+
+import numpy as np
+import pandas as pd
+
+from .ic import _Ranks
 from .shared import TRANSACTION_COST
+
+
+def _allocations(ranks: _Ranks, quantiles: int, fraction: float | Decimal):
+    """Return signal indices and group IDs: high, low, then NTILE layers."""
+    valid = np.flatnonzero(ranks.valid)
+    n = valid.size
+    if not n:
+        return valid, valid
+    fraction = Decimal(str(fraction))
+    # Input rows are in code order. Preserve that order on both sides of a tie.
+    order = valid[ranks.groups[valid].argsort(kind="stable")]
+    k = math.ceil(n * fraction)
+    groups = ranks.groups[order]
+    start = np.searchsorted(groups, groups[-k])
+    stop = np.searchsorted(groups, groups[-k], side="right")
+    high = np.concatenate((order[stop:], order[start:start + k - (n - stop)]))
+    size, extra = divmod(n, quantiles)
+    layers = np.arange(min(quantiles, n))
+    counts = size + (layers < extra)
+    indices = np.concatenate((high, order[:k], order))
+    labels = np.repeat(np.arange(len(layers) + 2), np.r_[k, k, counts])
+    return indices, labels
 
 
 class _PortfolioMixin:
@@ -10,106 +39,115 @@ class _PortfolioMixin:
             return "TRUE"
         return "isfinite(CAST(volume AS DOUBLE)) AND CAST(volume AS DOUBLE) > 0.0"
 
-    def _create_position_tables(self) -> None:
-        self.storage.execute(
-            """
-            CREATE TEMP TABLE _portfolio_positions AS
-            WITH layer_positions AS (
-                SELECT
-                    factor_column,
-                    date,
-                    variant,
-                    portfolio_id,
-                    layer,
-                    0 AS portfolio_kind,
-                    code,
-                    gross_security_return, buy_blocked, sell_blocked,
-                    1.0 / COUNT(*) OVER (
-                        PARTITION BY factor_column, variant, date, portfolio_id, layer
-                    ) AS target_weight
-                FROM _ranked_positions
-            ),
-            top_high_positions AS (
-                SELECT
-                    factor_column,
-                    date,
-                    variant,
-                    portfolio_id,
-                    0 AS layer,
-                    1 AS portfolio_kind,
-                    code,
-                    gross_security_return, buy_blocked, sell_blocked,
-                    1.0 / COUNT(*) OVER (
-                        PARTITION BY factor_column, variant, date, portfolio_id
-                    ) AS target_weight
-                FROM _ranked_positions
-                WHERE top_high_selected
-            ),
-            top_low_positions AS (
-                SELECT
-                    factor_column,
-                    date,
-                    variant,
-                    portfolio_id,
-                    0 AS layer,
-                    2 AS portfolio_kind,
-                    code,
-                    gross_security_return, buy_blocked, sell_blocked,
-                    1.0 / COUNT(*) OVER (
-                        PARTITION BY factor_column, variant, date, portfolio_id
-                    ) AS target_weight
-                FROM _ranked_positions
-                WHERE top_low_selected
-            )
-            SELECT *, CASE WHEN buy_blocked THEN 0.0
-                           ELSE target_weight * (1.0 + gross_security_return) END AS security_value
-            FROM (
-                SELECT * FROM layer_positions
-                UNION ALL
-                SELECT * FROM top_high_positions
-                UNION ALL
-                SELECT * FROM top_low_positions
-            )
-            """
-        )
+    def _create_portfolio_targets(self, data, sections):
+        """Reduce each signal cross-section before scheduling gaps in SQL."""
+        horizon = self.cfg.horizon_days
+        fraction = Decimal(f"{self.cfg.top_percentile / 100:.12g}")
+        codes, unique = pd.factorize(data["code"], use_na_sentinel=False)
+        # Each security can belong to one layer and to both Top sides.
+        lookup = np.full(3 * len(unique), -1, dtype=np.intp)
+        previous = {}
+        details = {}
+        rows = []
+        for start, _, factors in sections:
+            column = self.factor_columns[data["column_id"][start] - 1]
+            seq = int(data["calendar_seq"][start])
+            pid = (seq + self.cfg.execution_lag_days - 1) % horizon + 1
+            for variant, ranks in factors.items():
+                indices, group = _allocations(ranks, self.cfg.quantiles, fraction)
+                if not indices.size:
+                    continue
+                indices += start
+                counts = np.bincount(group)
+                weight = 1.0 / counts[group]
+                blocked = data["buy_blocked"][indices]
+                gross = data["gross_security_return"][indices]
+                value = np.where(blocked, 0.0, weight * (1.0 + gross))
+                security = np.bincount(group, value)
+                sales = np.bincount(group, value * data["sell_blocked"][indices])
+                holdings = np.bincount(group[~blocked], minlength=len(counts))
+                cash = (counts - holdings) / counts
+                returns = np.bincount(group, gross) / counts
 
-
-    def _create_portfolio_targets(self, block_end: str) -> None:
-        last = self.storage.sql_literal(block_end)
-        self.storage.execute(
-            f"""
+                # A one-period lag of target marks, not a recursive account.
+                keys = codes[indices] * 3 + np.minimum(group, 2)
+                slot = column, variant, pid
+                prior = previous.get(slot)
+                overlap = np.zeros(len(counts))
+                if prior is not None and prior[0] == seq - horizon:
+                    _, old_keys, old_groups, drift = prior
+                    lookup[old_keys] = np.arange(old_keys.size)
+                    match = lookup[keys]
+                    lookup[old_keys] = -1
+                    same = (match >= 0) & (old_groups[match] == group) & ~blocked
+                    overlap = np.bincount(group[same], np.minimum(weight[same], drift[match[same]]),
+                                          minlength=len(counts))
+                previous[slot] = seq, keys, group, value / (cash + security)[group]
+                details[column, variant, seq] = indices, group, counts
+                for g in range(len(counts)):
+                    rows.append((column, variant, pid, max(0, g - 1), g + 1 if g < 2 else 0,
+                                 seq, float(returns[g]), int(holdings[g]), int(counts[g]),
+                                 float(cash[g]), float(security[g]), float(sales[g]), float(overlap[g])))
+        self.storage.execute("""
+            CREATE OR REPLACE TEMP TABLE _balances (
+                factor_column VARCHAR, variant VARCHAR, portfolio_id INTEGER, layer INTEGER,
+                portfolio_kind INTEGER, calendar_seq BIGINT, gross_return DOUBLE, holdings BIGINT,
+                observations BIGINT, cash DOUBLE, security_value DOUBLE, blocked_value DOUBLE,
+                common_weight DOUBLE
+            )
+        """)
+        if rows:
+            self.storage.register_dataframe("_target_rows", pd.DataFrame.from_records(rows))
+            try:
+                self.storage.execute("INSERT INTO _balances SELECT * FROM _target_rows")
+            finally:
+                self.storage.unregister("_target_rows")
+        self.storage.execute("""
             CREATE TEMP TABLE _portfolio_targets AS
-            WITH balances AS (
-                SELECT factor_column, variant, portfolio_id, layer, portfolio_kind,
-                       date, calendar_seq, AVG(gross_security_return) AS gross_return,
-                       COUNT(*) FILTER (WHERE NOT buy_blocked) AS holdings,
-                       COUNT(*) AS observations,
-                       COALESCE(SUM(target_weight) FILTER (WHERE buy_blocked), 0.0) AS cash,
-                       COALESCE(SUM(target_weight) FILTER (WHERE NOT buy_blocked), 0.0) AS invested_weight,
-                       SUM(security_value) AS security_value,
-                       COALESCE(SUM(security_value) FILTER (WHERE sell_blocked), 0.0) AS blocked_value
-                FROM _portfolio_positions
-                JOIN _evaluation_calendar USING (date)
-                WHERE date <= CAST({last} AS DATE)
-                GROUP BY ALL
-            ),
-            targets AS (
-                SELECT *, cash + security_value AS drift_total FROM balances
+            WITH targets AS (
+                SELECT b.*, date, holdings / observations AS invested_weight,
+                       cash + security_value AS drift_total
+                FROM _balances b JOIN _evaluation_calendar USING (calendar_seq)
             )
-            SELECT *, LAG(date) OVER schedule AS previous_date,
-                      LAG(calendar_seq) OVER schedule AS previous_seq,
-                      LAG(drift_total) OVER schedule AS previous_drift_total,
+            SELECT *, LAG(calendar_seq) OVER schedule AS previous_seq,
+                      LAG(security_value / drift_total) OVER schedule AS previous_weight,
                       LEAD(calendar_seq) OVER schedule AS next_seq
             FROM targets
             WINDOW schedule AS (
                 PARTITION BY factor_column, variant, portfolio_id, layer, portfolio_kind
                 ORDER BY calendar_seq
             )
-            """
-        )
+        """)
+        self.storage.execute("DROP TABLE _balances")
+        return details
+
+    def _create_gap_positions(self, data, details) -> None:
+        """Expand only the target rows required for as-of marks and gap turnover."""
+        self.storage.execute("""
+            CREATE OR REPLACE TEMP TABLE _portfolio_positions (
+                factor_column VARCHAR, variant VARCHAR, portfolio_id INTEGER, layer INTEGER,
+                portfolio_kind INTEGER, date DATE, code VARCHAR, target_weight DOUBLE, buy_blocked BOOLEAN
+            )
+        """)
+        needed = self.storage.execute("""
+            SELECT factor_column, variant, portfolio_id, layer, portfolio_kind, target_seq
+            FROM _portfolio_gap_events WHERE needs_mark
+            UNION
+            SELECT factor_column, variant, portfolio_id, layer, portfolio_kind, calendar_seq
+            FROM _portfolio_gap_events WHERE needs_mark AND has_target
+        """).fetchall()
+        for column, variant, pid, layer, kind, seq in needed:
+            indices, group, counts = details[column, variant, seq]
+            g = kind - 1 if kind else layer + 1
+            selected = indices[group == g]
+            self.storage.execute(
+                "INSERT INTO _portfolio_positions SELECT ?, ?, ?, ?, ?, ?, unnest(?), ?, unnest(?)",
+                [column, variant, pid, layer, kind, self.quote_dates[seq - 1],
+                 data["code"][selected].tolist(), float(1 / counts[g]), data["buy_blocked"][selected].tolist()],
+            )
 
     def _create_gap_events(
-        self, block_begin: str, block_end: str, signal_dates: str,
+        self, block_begin: str, block_end: str,
     ) -> None:
         """Expand only the missing rebalances and the first target after each gap."""
 
@@ -144,7 +182,7 @@ class _PortfolioMixin:
             ),
             actions AS (
                 SELECT slots.*, NOT has_target AND NOT EXISTS (
-                    SELECT 1 FROM ({signal_dates}) valid
+                    SELECT 1 FROM _portfolio_targets valid
                     WHERE valid.factor_column = slots.factor_column AND valid.date = slots.date
                       AND valid.variant = slots.variant
                 ) AS requests_liquidation
@@ -260,11 +298,12 @@ class _PortfolioMixin:
         )
 
     def _insert_returns(
-        self, block_begin: str, block_end: str, *, signal_dates: str, quotes_available: bool = True,
+        self, block_begin: str, block_end: str, data, sections, *, quotes_available: bool = True,
     ) -> None:
         self._drop_temp_relations("_portfolio_targets", "_portfolio_gap_events", "_portfolio_gap_marks")
-        self._create_portfolio_targets(block_end)
-        self._create_gap_events(block_begin, block_end, signal_dates)
+        details = self._create_portfolio_targets(data, sections)
+        self._create_gap_events(block_begin, block_end)
+        self._create_gap_positions(data, details)
         self._create_gap_marks(quotes_available=quotes_available)
         first = self.storage.sql_literal(block_begin)
         last = self.storage.sql_literal(block_end)
@@ -286,21 +325,6 @@ class _PortfolioMixin:
             WITH targets AS (
                 SELECT * FROM _portfolio_targets
                 WHERE date BETWEEN CAST({first} AS DATE) AND CAST({last} AS DATE)
-            ),
-            regular_previous AS (
-                SELECT target.factor_column, target.date, target.variant, target.portfolio_id,
-                       target.layer, target.portfolio_kind, previous.code,
-                       previous.security_value / target.previous_drift_total AS previous_weight
-                FROM targets target
-                JOIN _portfolio_positions previous
-                  ON previous.factor_column = target.factor_column
-                 AND previous.variant = target.variant
-                 AND previous.date = target.previous_date
-                 AND previous.portfolio_id = target.portfolio_id
-                 AND previous.portfolio_kind = target.portfolio_kind
-                 AND previous.layer = target.layer
-                WHERE target.calendar_seq = target.previous_seq + {horizon}
-                  AND NOT previous.buy_blocked
             ),
             gap_security AS (
                 SELECT factor_column, date, variant, portfolio_id, layer, portfolio_kind,
@@ -344,18 +368,11 @@ class _PortfolioMixin:
                 JOIN gap_assets assets USING (factor_column, date, variant, portfolio_id, layer, portfolio_kind)
                 WHERE assets.has_target
             ),
-            -- Attach the rebalance date before matching securities; otherwise a
-            -- join ordered by security first can pair holdings across many dates.
-            previous_positions AS MATERIALIZED (
-                SELECT * FROM regular_previous
-                UNION ALL
-                SELECT * FROM gap_previous
-            ),
             rebalance AS (
                 SELECT factor_column, date, variant, portfolio_id, layer, portfolio_kind,
                        SUM(previous.previous_weight) AS previous_invested_weight,
                        SUM(LEAST(COALESCE(current.target_weight, 0.0), previous.previous_weight)) AS common_weight
-                FROM previous_positions previous
+                FROM gap_previous previous
                 LEFT JOIN (SELECT * FROM _portfolio_positions WHERE NOT buy_blocked) current USING (
                     factor_column, date, variant, portfolio_id, layer, portfolio_kind, code
                 )
@@ -369,7 +386,10 @@ class _PortfolioMixin:
                          * (1.0 + target.gross_return) - 1.0 ELSE target.gross_return END AS gross_return,
                     target.holdings, target.observations,
                     LEAST(2.0, GREATEST(0.0, target.invested_weight
-                        + COALESCE(rebalance.previous_invested_weight - 2.0 * rebalance.common_weight, 0.0)
+                        + CASE WHEN target.calendar_seq = target.previous_seq + {horizon}
+                               THEN target.previous_weight - 2.0 * target.common_weight
+                               ELSE COALESCE(rebalance.previous_invested_weight - 2.0 * rebalance.common_weight, 0.0)
+                          END
                     )) AS turnover,
                     COALESCE(carry.start_total / carry.prior_total, 1.0) AS fee_base,
                     target.cash AS buy_blocked_ratio,

@@ -109,10 +109,6 @@ class _EvaluationEngine(
         self._factor_variants_relation = "_evaluation_factor_variants"
         self._forward_returns_relation = "_evaluation_forward_returns"
         self._active_factor_batch: tuple[str, ...] = ()
-        self._reference_specs: tuple[
-            tuple[str, tuple[str, ...], tuple[str, ...], tuple[int, ...]], ...
-        ] = ()
-        self._reference_labels: tuple[tuple[int, str], ...] = ()
         self._reference_correlation_batch_size = (
             self.settings.reference_correlation_batch_size
         )
@@ -124,33 +120,29 @@ class _EvaluationEngine(
             self._prepare_signal_exposures(begin, end)
             self._create_factor_batch(columns, begin, end)
             self._prepare_factor_variants(columns, process_begin=begin, process_end=end)
-            self._drop_temp_relations("_factor_long")
+            self._drop_temp_relations("_factor_panel")
             self._create_factor_variants(columns, context_begin=begin, block_end=end)
-            self._prepare_reference_sources(begin, end, materialize=False)
-            self._create_reference_block(begin, end)
             self._insert_correlations(begin, end)
         except Exception as exc:
             if not _is_oom(exc) or len(dates) <= 1:
                 raise
             self._delete_block_results(dates, columns)
-            midpoint = len(dates) // 2
-            self._process_correlation_date_block(dates[:midpoint], columns)
-            self._process_correlation_date_block(dates[midpoint:], columns)
+        else:
+            return
         finally:
             self._clear_correlation_block()
+        midpoint = len(dates) // 2
+        self._process_correlation_date_block(dates[:midpoint], columns)
+        self._process_correlation_date_block(dates[midpoint:], columns)
 
     def _clear_correlation_block(self) -> None:
         self._drop_temp_relations(
-            "_factor_long",
+            "_paired",
+            "_factor_panel",
             self._factor_batch_relation,
             self._factor_variants_relation,
             "_evaluation_quotes",
-            "_reference_long",
-            "_reference_labels",
-            *(spec[0] for spec in self._reference_specs),
         )
-        self._reference_specs = ()
-        self._reference_labels = ()
 
     def run(self) -> tuple[Path, list[tuple[Path, Path]]]:
         label = f"Evaluate {self.cfg.factor_name or self.cfg.factor_data} [{', '.join(self.factor_columns)}]"
@@ -186,6 +178,7 @@ class _EvaluationEngine(
             # neutralized panels exceed the DuckDB memory limit on long runs.
             for batch_columns, process_dates, settled in batches:
                 self._active_factor_batch = batch_columns
+                window = None
                 try:
                     # Bound the scan span even if correlation pairs are sparse,
                     # and never send an unsettled date to the settlement path.
@@ -196,7 +189,7 @@ class _EvaluationEngine(
                         print(f"{label} | dates={block[0]} -> {block[-1]} | "
                               f"columns={', '.join(batch_columns)}", flush=True)
                         if settlement_pending:
-                            self._process_factor_date_block(block, batch_columns)
+                            window = self._process_factor_date_block(block, batch_columns, window)
                         else:
                             self._process_correlation_date_block(block, batch_columns)
                         completed += len(block) * len(batch_columns)
@@ -205,6 +198,7 @@ class _EvaluationEngine(
                     self._drop_temp_relations(
                         self._factor_batch_relation,
                         self._factor_variants_relation,
+                        "_factor_window",
                     )
                     self._active_factor_batch = ()
 
