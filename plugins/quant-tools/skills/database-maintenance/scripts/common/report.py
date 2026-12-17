@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from contextlib import contextmanager
 from datetime import datetime
@@ -84,6 +85,14 @@ def _cell(value: str) -> str:
     return " ".join(value.split()).replace("|", r"\|")
 
 
+def _error_message(exc: BaseException, limit: int = 1000) -> str:
+    """Keep useful exception text while removing common credential leaks."""
+    message = str(exc).replace("\r", " ").replace("\n", " ")
+    message = re.sub(r"(?i)(https?://)([^/@\s:]+):([^/@\s]+)@", r"\1[redacted]@", message)
+    message = re.sub(r"(?i)(token|cookie|password|passwd|secret)(\s*[=:]\s*)\S+", r"\1\2[redacted]", message)
+    return message[:limit] + ("..." if len(message) > limit else "")
+
+
 def run(script: str) -> int:
     """Load dependencies inside the reporting boundary, then run the task once."""
     task = Path(script).stem
@@ -106,8 +115,8 @@ def run(script: str) -> int:
             fail("Interrupted")
             code = 130
         except Exception as exc:
-            # Raw exception messages can contain tokens, phone numbers and URLs.
             print(f"{task}: {type(exc).__name__}", file=sys.stderr)
+            print(f"Error | {type(exc).__name__}: {_error_message(exc)}", file=sys.stderr)
             if not _status.startswith("Failed:"):
                 reasons = {
                     FileNotFoundError: "Required file or directory not found",
