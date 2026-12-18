@@ -135,14 +135,14 @@ class AShareExchange:
                 continue
             if any(pd.notna(flag) and bool(flag) for flag in (row.get("suspended"), row.get("st"))):
                 if order.status != AShareOrder.UNQUALIFIED:
-                    events.append(self._status(
+                    events.append(self.status_event(
                         order, timestamp, AShareOrder.UNQUALIFIED, "security is not tradable",
                     ))
                 continue
             base_price, triggered = self._match(order, row)
             if triggered and not order.triggered:
                 events.append(
-                    self._status(
+                    self.status_event(
                         order,
                         timestamp,
                         AShareOrder.TRIGGERED,
@@ -166,7 +166,7 @@ class AShareExchange:
             commission = float(self.commission(order, fill_price, quantity))
             if not self._positive_finite(commission) and commission != 0:
                 events.append(
-                    self._status(
+                    self.status_event(
                         order,
                         timestamp,
                         AShareOrder.REJECTED,
@@ -176,7 +176,7 @@ class AShareExchange:
                 continue
             if order.side == AShareOrder.BUY and fill_price * quantity + commission > available_cash + 1e-9:
                 events.append(
-                    self._status(
+                    self.status_event(
                         order,
                         timestamp,
                         AShareOrder.MARGIN,
@@ -187,7 +187,7 @@ class AShareExchange:
                 continue
             if order.side == AShareOrder.SELL and available_quantity.get(order.code, 0.0) < quantity:
                 events.append(
-                    self._status(
+                    self.status_event(
                         order,
                         timestamp,
                         AShareOrder.MARGIN,
@@ -224,7 +224,7 @@ class AShareExchange:
                 record=True,
             ))
             status = AShareOrder.FILLED if quantity == order.remaining else AShareOrder.PARTIAL
-            events.append(self._status(order, timestamp, status, triggered=triggered))
+            events.append(self.status_event(order, timestamp, status, triggered=triggered))
         return events
 
     def _rows_for_orders(self, bar: pd.DataFrame) -> dict[str, dict[str, Any]]:
@@ -248,7 +248,7 @@ class AShareExchange:
         sequence: int | None = None,
     ) -> Event | None:
         if order.valid_until is not None and timestamp > order.valid_until:
-            return self._status(
+            return self.status_event(
                 order,
                 timestamp,
                 AShareOrder.EXPIRED,
@@ -257,7 +257,7 @@ class AShareExchange:
             )
         return None
 
-    def _status(
+    def status_event(
         self,
         order: AShareOrder,
         timestamp: pd.Timestamp,

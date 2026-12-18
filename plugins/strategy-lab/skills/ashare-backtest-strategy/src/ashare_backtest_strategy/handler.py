@@ -14,11 +14,11 @@ from .model import (
     CashFlow,
     MarketBar,
     OrderFact,
-    OrderIntent,
     OrderStatusFact,
     StockSplit,
     Valuation,
 )
+from .provider import validate_input
 from .view import StateView
 
 
@@ -27,22 +27,25 @@ class AShareContext:
     """Strategy and external-handler view over the shared event context."""
 
     event: Event
-    _context: Any
+    state: StateView
     _order_factory: Any
+    _submit: Any
 
     @property
     def now(self):
         return self.event.timestamp
 
-    @property
-    def state(self) -> StateView:
-        return StateView(self._context.state, self.now)
-
     def emit(self, event: Event) -> Event:
-        return self._context.emit(event)
+        validate_input(event)
+        if self.event.event_type == "SNAPSHOT" and event.timestamp == self.now:
+            raise ValueError("A settled snapshot cannot emit events at the same time")
+        return self._submit(event)
 
     def create(self, event_type: str, payload: Any = None, **kwargs: Any) -> Event:
-        return self._context.create(event_type, payload, **kwargs)
+        return Event(event_type, kwargs.pop("timestamp", self.now), payload, **kwargs)
+
+    def cancel(self, order_id: str) -> Event:
+        return self.create("CANCEL_INTENT", order_id, source_id="strategy")
 
     def order(self, code: str, side: str, quantity: float, **kwargs: Any) -> Event:
         return self._order_factory(
@@ -113,26 +116,11 @@ class StrategyBarHandler(BaseEventHandler):
         super().__init__("STRATEGY_BAR")
         self.backtest = backtest
 
-    def handle(self, event: Event, context: Any) -> tuple[Event, ...]:
+    def handle(self, event: Event, context: Any) -> None:
         strategy = self.backtest.strategy
-        result: Any = ()
         if strategy is not None:
-            view = AShareContext(event, context, self.backtest.create_order_event)
             callback = getattr(strategy, "on_bar", strategy)
-            result = callback(event.payload.bar, view)
-        events: list[Event] = []
-        if result is not None:
-            items = (result,) if isinstance(result, (Event, OrderIntent)) else result
-            for item in items:
-                if isinstance(item, OrderIntent):
-                    events.append(self.backtest.order_intent_event(item))
-                elif isinstance(item, Event):
-                    events.append(item)
-                else:
-                    raise TypeError(
-                        "A-share strategies must return Event or OrderIntent values"
-                    )
-        return tuple(events)
+            self.backtest.invoke(callback, event.payload.bar, event)
 
 
 class SnapshotHandler(BaseEventHandler):

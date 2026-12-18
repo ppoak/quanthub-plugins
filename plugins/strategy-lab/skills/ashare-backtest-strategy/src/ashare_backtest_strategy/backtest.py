@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pandas as pd
 from base_strategy import Event, EventEngine, EventJournal, Recorder
+from base_strategy.provider import time_bound
 
 from .account import AShareAccount, AShareState
 from .cost import NoCommission, NoSlippage
@@ -29,7 +30,8 @@ from .handler import (
 )
 from .ledger import AShareLedger
 from .model import AShareOrder, OrderFact, OrderIntent
-from .provider import ContinuationSource, IterableAshareProvider, MarketBarProvider
+from .provider import InputSource, IterableAshareProvider, MarketBarProvider
+from .view import StateView
 
 
 @dataclass(slots=True)
@@ -42,6 +44,7 @@ class AShareJournal(EventJournal):
     enforce_t1: bool = True
     through: pd.Timestamp | None = None
     order_number: int = 0
+    pending: list[Event] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -142,21 +145,39 @@ class AShareBacktest:
         self._order_number = 0
         self._intents: dict[str, OrderIntent] = {}
         self._history: AShareJournal | None = None
+        self._until: pd.Timestamp | None = None
+        self._bar_time: pd.Timestamp | None = None
         self._engine: EventEngine | None = None
         self._result: BacktestResult | None = None
 
     def add_source(self, source: Any) -> Any:
         engine = self._ensure_engine()
-        if self._history is not None and self._history.through is not None:
-            source = ContinuationSource(source, self._history.through)
-        engine.add_source(source)
+        engine.add_source(InputSource(source, self._history.through if self._history else None))
         return source
 
+    def _submit(self, event: Event) -> Event:
+        if self._until is not None and event.timestamp > self._until:
+            assert self._result is not None
+            self._result.journal.pending.append(event)
+            return event
+        return self._ensure_engine().schedule(event)
+
+    def invoke(self, callback: Any, value: Any, event: Event) -> None:
+        view = AShareContext(event, StateView(self.state, event.timestamp), self.create_order_event, self._submit)
+        result = callback(value, view)
+        if result is not None:
+            items = (result,) if isinstance(result, (Event, OrderIntent)) else result
+            for item in items:
+                view.emit(self.order_intent_event(item) if isinstance(item, OrderIntent) else item)
+
     def subscribe(self, event_type: str, handler: Any) -> Any:
+        if event_type == "CLOSE_BAR":
+            raise ValueError("CLOSE_BAR is reserved; subscribe to SNAPSHOT instead")
+
         def invoke(event: Event, context: Any) -> Any:
             if self._history is not None and self._history.through is not None and event.timestamp <= self._history.through:
                 return None
-            return handler(event, AShareContext(event, context, self.create_order_event))
+            self.invoke(handler, event, event)
 
         return self._ensure_engine().subscribe(event_type, invoke)
 
@@ -243,6 +264,7 @@ class AShareBacktest:
         engine.subscribe("STRATEGY_BAR", self._close_bar)
         engine.subscribe("CLOSE_BAR", SnapshotHandler(self))
         engine.subscribe("ORDER_INTENT", OrderIntentHandler(self))
+        engine.subscribe("CANCEL_INTENT", self._cancel)
         engine.add_reducer("ORDER_ACCEPTED", OrderFactReducer("ORDER_ACCEPTED"))
         engine.add_reducer("ORDER_REJECTED", OrderFactReducer("ORDER_REJECTED"))
         engine.add_reducer("ORDER_STATUS", OrderStatusReducer())
@@ -254,13 +276,29 @@ class AShareBacktest:
         engine.add_reducer("CASH_FLOW", CashFlowReducer())
         if self._history is not None:
             engine.add_source(IterableAshareProvider(self._history.events, source_id="history"))
-        self.add_source(MarketBarProvider(self.bars))
+        market = MarketBarProvider(self.bars)
+        if self._history is not None:
+            engine.add_source(InputSource(market, self._history.through, market=True))
+        else:
+            engine.add_source(market)
         if self.external_events is not None:
             self.add_source(IterableAshareProvider(self.external_events))
         return engine
 
     def _begin_bar(self, event: Event, context: Any) -> Event:
+        self._bar_time = event.timestamp
         return context.create("MATCH_BAR", event.payload, source_id="market")
+
+    def _cancel(self, event: Event, context: Any) -> Event | None:
+        # A cancellation at the bar timestamp cannot outrun its pending fills.
+        if self._bar_time == event.timestamp and self.state.valuations[-1:] != [event.timestamp]:
+            return context.create("CANCEL_INTENT", event.payload, source_id=event.source_id)
+        order = self.state.orders.get(event.payload)
+        if order is None:
+            raise ValueError(f"Unknown order for cancellation: {event.payload}")
+        if order.status in AShareOrder.TERMINAL:
+            return None
+        return self.exchange.status_event(order, event.timestamp, AShareOrder.CANCELED)
 
     def _close_bar(self, event: Event, context: Any) -> Event:
         return context.create("CLOSE_BAR", source_id="account")
@@ -271,6 +309,10 @@ class AShareBacktest:
             end is not None and self._history.through is not None and pd.Timestamp(end) < self._history.through
         )):
             raise ValueError("A continuation must include its complete journal")
+        self._until = time_bound(end)
+        if self._history is not None:
+            for event in self._history.pending:
+                self._submit(event)
         engine.run(start=start, end=end)
         if self._result is None:
             raise RuntimeError("Backtest result was not initialized")
@@ -309,7 +351,7 @@ class AShareBacktest:
 
     @classmethod
     def replay(cls, journal: AShareJournal, *, initial_cash: float) -> BacktestResult:
-        return cls.restore(journal, bars=(), strategy=None, initial_cash=initial_cash).run()
+        return cls.restore(journal, bars=(), strategy=None, initial_cash=initial_cash).run(end=journal.through)
 
 
 __all__ = ["AShareBacktest", "BacktestResult"]

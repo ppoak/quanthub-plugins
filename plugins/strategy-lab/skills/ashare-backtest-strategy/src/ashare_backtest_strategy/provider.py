@@ -11,6 +11,21 @@ from base_strategy import BaseEventSource, Event
 from .model import CashDividend, CashFlow, MarketBar, StockSplit
 
 
+def validate_input(event: Event) -> None:
+    """Keep market sequencing and exchange confirmations private to the backend."""
+    if not isinstance(event, Event):
+        raise TypeError("A-share event providers must yield Event values")
+    if event.event_type in {
+        "MARKET_BAR", "MATCH_BAR", "STRATEGY_BAR", "CLOSE_BAR", "VALUATION", "SNAPSHOT",
+        "ORDER_ACCEPTED", "ORDER_REJECTED", "ORDER_STATUS", "EXECUTION",
+    }:
+        raise ValueError(f"Event type is reserved: {event.event_type}")
+    if event.record != (event.event_type in {"CASH_FLOW", "CASH_DIVIDEND", "STOCK_SPLIT"}):
+        raise ValueError(f"Invalid confirmation flag for input: {event.event_type}")
+    if event.record and event.event_id.startswith(("order:", "status:", "execution:", "valuation:", "snapshot:")):
+        raise ValueError(f"Event ID is reserved: {event.event_id}")
+
+
 class MarketBarProvider(BaseEventSource):
     """Lazily convert ordered date/bar pairs into one shared engine stream."""
 
@@ -53,17 +68,20 @@ class IterableAshareProvider:
                 yield event
 
 
-class ContinuationSource:
-    """Reject accidental overlap with a settled timestamp, including timers."""
+class InputSource:
+    """Validate new input independently of the trusted journal replay stream."""
 
-    def __init__(self, source: Any, through: pd.Timestamp) -> None:
+    def __init__(self, source: Any, through: pd.Timestamp | None, *, market: bool = False) -> None:
         self.source_id = source.source_id
         self._source = source
         self._through = through
+        self._market = market
 
     def events(self, *, start: Any = None, end: Any = None) -> Iterator[Event]:
         for event in self._source.events(start=start, end=end):
-            if event.timestamp <= self._through:
+            if not self._market:
+                validate_input(event)
+            if self._through is not None and event.timestamp <= self._through:
                 raise ValueError(f"Input overlaps the restored journal: {event.timestamp}")
             yield event
 
