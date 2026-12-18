@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pandas as pd
-
 from ashare_backtest_strategy import AShareBacktest, AShareOrder, FixedRateCommission
 
 
@@ -30,8 +29,7 @@ def run_example() -> dict[str, float | int]:
     class Strategy:
         def on_bar(self, bar, context):
             if context.now == dates[0]:
-                return [context.order("000001.SZ", AShareOrder.BUY, 100)]
-            return ()
+                return context.order("000001.SZ", AShareOrder.BUY, 100)
 
     result = AShareBacktest(
         bars,
@@ -39,18 +37,13 @@ def run_example() -> dict[str, float | int]:
         initial_cash=1_000_000,
         commission=FixedRateCommission(rate=0.0003, min_commission=5.0, stamp_duty=0.001),
     ).run()
-    executions = result.ledger.executions
-    assert executions
-    assert all(execution.order_id for execution in executions)
-    metrics = result.evaluate()
-    assert len(executions) == 1
-    assert executions[0].timestamp == dates[1]
-    assert metrics["final_nav"] > 0
     return {
         "orders": len(result.ledger.orders),
-        "executions": len(executions),
-        "final_cash": result.account.cash,
-        "final_nav": result.account.net_asset_value,
+        "executions": len(result.ledger.executions),
+        "final_cash": result.final_cash,
+        "final_nav": result.final_nav,
     }
+
+
 if __name__ == "__main__":
     print(run_example())

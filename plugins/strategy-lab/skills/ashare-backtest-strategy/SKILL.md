@@ -17,20 +17,28 @@ uv add "base-strategy @ https://github.com/ppoak/quanthub-plugins/releases/downl
 
 将命令中的版本占位符替换为实际发布版本，不带 `v`；文件名以 Release 附件为准。两个包的版本分别选择，无需相同。仅使用 Python 包无需安装插件。保留项目的 `pyproject.toml` 和 `uv.lock`，其他环境运行 `uv sync --locked`。复用已有环境和配置。
 
-导出使用 `AShareLedger.export()` 写出 CSV，不依赖旧的 Excel Store。通用事件运行时安装说明见 [Base Strategy 安装说明](../base-strategy/SKILL.md#安装)。
+本版需要 [Base Strategy](../base-strategy/SKILL.md#安装) `>=0.2.0` 和 `pandas>=2.2.0`。只运行本地模拟，不接入交易账户。
 
-本 skill 提供本地 A 股历史回测后端，负责订单提交、下一 bar 撮合、T+1 与整手约束、费用和滑点、持仓估值、账本事实记录及回测评估。行情、策略、定时器和外部事件统一进入 `base-strategy` 的单事件队列；处理器生成后续事件，只有已确认事实归约账户状态。使用 `AShareBacktest` 运行策略，由 `AShareLedger` 查询订单、成交、快照和公司行动。
+## 运行策略
+
+运行[完整示例](examples/example_strategy_loop.py)，查看订单数、模拟成交数、期末现金和净值：
+
+```sh
+uv run --locked python "<path-to-skill>/examples/example_strategy_loop.py"
+```
+
+接入自己的行情时，按交易时间递增提供 `(timestamp, bar)`。每个 `bar` 是以证券代码为唯一索引的 DataFrame，包含 `open`、`high`、`low`、`close` 和 `volume`。下面用首个交易日产生一次信号，`bars` 可为生成器。费率仅为示例参数。
 
 ```python
 from ashare_backtest_strategy import AShareBacktest, AShareOrder, FixedRateCommission
 
-start = bars[0][0]
-
 class Strategy:
+    submitted = False
+
     def on_bar(self, bar, context):
-        if context.now == start:
-            return [context.order("000001.SZ", AShareOrder.BUY, 100)]
-        return ()
+        if not self.submitted:
+            self.submitted = True
+            return context.order("000001.SZ", AShareOrder.BUY, 100)
 
 result = AShareBacktest(
     bars,
@@ -39,18 +47,13 @@ result = AShareBacktest(
     commission=FixedRateCommission(rate=0.0003, min_commission=5.0, stamp_duty=0.001),
 ).run()
 executions = result.ledger.executions
+metrics = result.evaluate()
 ```
 
-日线 bar 的事件顺序为：先用当前 bar 撮合此前排队的订单，再由确认的成交和估值事件更新状态，之后才调用策略提交本轮信号。新订单在下一根 bar 撮合；数量默认向下取整到 100 股，并执行 T+1 可卖约束。策略可返回 `OrderIntent` 或事件，结果从 `AShareLedger` 和 `BacktestResult.evaluate()` 读取。
+先撮合此前的挂单，再按当前收盘价估值，最后调用策略。策略只使用此时可见的数据，通过 `context.state.account` 读取账户。返回的 `context.order()` 是下单意图，市价单最早在下一根可交易 bar 的开盘价基础上撮合。实际成交以 `result.ledger.executions` 为准。
 
-先在短区间核对订单与成交的关联键、费用、账户净值和账本回放。完整生命周期及 A 股规则见 [回测参考](references/backtest.md)。
+## 核对结果
 
-## 编写策略循环
-
-将每个交易日的全市场行情整理成以证券代码为索引、包含 OHLCV 列的 DataFrame，并以 `(timestamp, bar)` 迭代器传给 `AShareBacktest`。策略只使用当前及更早数据计算信号；`context.order()` 创建意图事件，不能直接修改账户、订单或账本。定时器可通过 `TimerProvider` 注册，外部事件可通过 `IterableAshareProvider` 注册；它们与行情共用同一引擎。
-
-[策略运行路径](references/backtest.md) 说明统一事件队列、成交时点、回放和导出。临时回归脚本放在工作树 `.tmp/ashare_check/`，不进入发布物；`examples/` 不承担测试入口。
-
-```sh
-uv run --locked python "<path-to-skill>/examples/example_strategy_loop.py"
-```
+- 先跑短区间，用 `order_id` 对照订单与成交，按成交额和费用复算现金，核对每日持仓市值、应收股息和净值。`result.ledger.export("output")` 导出五张 CSV 表。
+- 用 `AShareBacktest.replay(result.journal, initial_cash=1_000_000)` 重建账户。需要接着运行时，使用 `restore()` 并提供后续行情和策略。
+- 使用未复权价格研究分红、送股或转增时，通过 `corporate_actions` 提供登记、除权除息和到账或上市时点。具体的[交易约束、事件输入、公司行动和续跑方法](references/backtest.md)见回测参考。
