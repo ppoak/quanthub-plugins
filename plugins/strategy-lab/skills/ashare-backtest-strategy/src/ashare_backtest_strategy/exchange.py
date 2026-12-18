@@ -134,9 +134,10 @@ class AShareExchange:
             if row is None:
                 continue
             if any(pd.notna(flag) and bool(flag) for flag in (row.get("suspended"), row.get("st"))):
-                events.append(self._status(
-                    order, timestamp, AShareOrder.UNQUALIFIED, "security is not tradable",
-                ))
+                if order.status != AShareOrder.UNQUALIFIED:
+                    events.append(self._status(
+                        order, timestamp, AShareOrder.UNQUALIFIED, "security is not tradable",
+                    ))
                 continue
             base_price, triggered = self._match(order, row)
             if triggered and not order.triggered:

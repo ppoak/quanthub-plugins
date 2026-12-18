@@ -200,7 +200,9 @@ class OrderStatusReducer(BaseEventReducer):
             raise ValueError(f"Invalid order status time: {order.order_id}")
         if order.status in AShareOrder.TERMINAL and order.status != fact.status:
             raise ValueError(f"Cannot change a terminal order: {order.order_id}")
-        if fact.status not in AShareOrder.TERMINAL | {AShareOrder.TRIGGERED, AShareOrder.PARTIAL}:
+        if fact.status not in AShareOrder.TERMINAL | {
+            AShareOrder.TRIGGERED, AShareOrder.PARTIAL, AShareOrder.UNQUALIFIED,
+        }:
             raise ValueError(f"Unsupported order status: {fact.status}")
         if fact.status in {AShareOrder.PARTIAL, AShareOrder.FILLED} and fact.status != order.status:
             raise ValueError(f"Missing execution for status: {fact.status}")

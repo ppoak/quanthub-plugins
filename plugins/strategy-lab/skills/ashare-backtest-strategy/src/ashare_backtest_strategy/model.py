@@ -33,7 +33,7 @@ class AShareOrder:
     CANCELED = "CANCELED"
     UNQUALIFIED = "UNQUALIFIED"
 
-    TERMINAL = frozenset({FILLED, REJECTED, MARGIN, EXPIRED, CANCELED, UNQUALIFIED})
+    TERMINAL = frozenset({FILLED, REJECTED, MARGIN, EXPIRED, CANCELED})
 
     def __init__(
         self,
