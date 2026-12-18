@@ -9,7 +9,7 @@ from typing import Any, Protocol, cast
 
 import pandas as pd
 
-from .events import Event
+from .event import Event
 
 
 class EventSource(Protocol):

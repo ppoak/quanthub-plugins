@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .events import Event
-from .handlers import EventReducer
+from .event import Event
+from .handler import EventReducer
 
 
 @dataclass(slots=True)

@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from .events import Event
+from .event import Event
 
 
 class EventContextLike(Protocol):

@@ -1,8 +1,8 @@
 """Public API for the single-queue event-driven runtime."""
 
 from .engine import EventContext, EventEngine
-from .events import Event
-from .handlers import (
+from .event import Event
+from .handler import (
     BaseEventHandler,
     BaseEventReducer,
     EventHandler,
@@ -10,8 +10,8 @@ from .handlers import (
     HandlerRegistry,
 )
 from .journal import EventJournal
-from .providers import BaseEventSource, EventSource, IterableEventSource
-from .recorders import Recorder
+from .provider import BaseEventSource, EventSource, IterableEventSource
+from .recorder import Recorder
 from .state import StateStore
 
 __all__ = [

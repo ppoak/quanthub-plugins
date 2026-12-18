@@ -10,11 +10,11 @@ from typing import Any, TypeAlias
 
 import pandas as pd
 
-from .events import Event
-from .handlers import EventHandler, HandlerRegistry
+from .event import Event
+from .handler import EventHandler, HandlerRegistry
 from .journal import EventJournal
-from .providers import EventSource, time_bound, windowed_events
-from .recorders import Recorder
+from .provider import EventSource, time_bound, windowed_events
+from .recorder import Recorder
 from .state import StateStore
 
 
