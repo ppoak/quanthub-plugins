@@ -8,7 +8,14 @@ from typing import Any
 import pandas as pd
 
 from .account import AShareAccount
-from .model import AShareExecution, AShareOrder, CashDividend, CashFlow, Snapshot, StockSplit
+from .model import (
+    AShareExecution,
+    AShareOrder,
+    CashDividend,
+    CashFlow,
+    Snapshot,
+    StockSplit,
+)
 
 
 class AShareLedger:
@@ -23,18 +30,12 @@ class AShareLedger:
         self.cash_flows: list[CashFlow] = []
         self._order_ids: set[str] = set()
         self._execution_ids: set[str] = set()
+        self._flow_times: dict[str, pd.Timestamp] = {}
 
     def apply_order(self, order: AShareOrder) -> None:
         if order.order_id not in self._order_ids:
             self._order_ids.add(order.order_id)
             self.orders.append(order)
-        else:
-            for current in self.orders:
-                if current.order_id == order.order_id:
-                    current.status = order.status
-                    current.reason = order.reason
-                    current.triggered = order.triggered
-                    break
 
     def apply_execution(self, execution: AShareExecution) -> None:
         if execution.execution_id not in self._execution_ids:
@@ -53,8 +54,9 @@ class AShareLedger:
         ):
             self.corporate_actions.append(action)
 
-    def apply_cash_flow(self, flow: CashFlow) -> None:
-        if not any(existing.flow_id == flow.flow_id for existing in self.cash_flows):
+    def apply_cash_flow(self, timestamp: pd.Timestamp, flow: CashFlow) -> None:
+        if flow.flow_id not in self._flow_times:
+            self._flow_times[flow.flow_id] = timestamp
             self.cash_flows.append(flow)
 
     def snapshot(self) -> pd.DataFrame:
@@ -76,7 +78,8 @@ class AShareLedger:
                     "reason": order.reason,
                 }
                 for order in self.orders
-            ]
+            ],
+            columns=["order_id", "account_id", "created_at", "code", "side", "quantity", "filled", "status", "commission", "reason"],
         )
 
     def executions_frame(self) -> pd.DataFrame:
@@ -93,7 +96,8 @@ class AShareLedger:
                     "commission": execution.commission,
                 }
                 for execution in self.executions
-            ]
+            ],
+            columns=["execution_id", "order_id", "timestamp", "code", "side", "quantity", "price", "commission"],
         )
 
     def snapshots_frame(self) -> pd.DataFrame:
@@ -107,7 +111,8 @@ class AShareLedger:
                     "positions": snapshot.positions,
                 }
                 for snapshot in self.snapshots
-            ]
+            ],
+            columns=["timestamp", "cash", "market_value", "net_asset_value", "positions"],
         )
 
     def actions_frame(self) -> pd.DataFrame:
@@ -123,7 +128,7 @@ class AShareLedger:
             else:
                 row["ratio"] = action.ratio
             rows.append(row)
-        return pd.DataFrame(rows)
+        return pd.DataFrame(rows, columns=["code", "action", "action_id", "cash_per_share", "tax_rate", "ratio"])
 
     def export(self, directory: str | Path) -> tuple[Path, ...]:
         directory = Path(directory)
@@ -136,12 +141,14 @@ class AShareLedger:
             "cash_flows.csv": pd.DataFrame(
                 [
                     {
+                        "timestamp": self._flow_times[flow.flow_id],
                         "flow_id": flow.flow_id,
                         "account_id": flow.account_id,
                         "amount": flow.amount,
                     }
                     for flow in self.cash_flows
-                ]
+                ],
+                columns=["timestamp", "flow_id", "account_id", "amount"],
             ),
         }
         paths: list[Path] = []

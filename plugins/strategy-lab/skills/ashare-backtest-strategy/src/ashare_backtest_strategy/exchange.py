@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass
 from typing import Any
 
 import pandas as pd
-
 from base_strategy import Event
 
 from .account import AShareAccount
-from .cost import FixedRateCommission, NoSlippage, VolumeShareSlippage
+from .cost import NoSlippage
 from .model import (
     AShareExecution,
     AShareOrder,
@@ -37,41 +35,31 @@ class AShareExchange:
         self.slippage = slippage or NoSlippage()
         self.pending: deque[AShareOrder] = deque()
         self.orders: dict[str, AShareOrder] = {}
-        self._execution_number = 0
 
     @property
     def order_queue(self) -> list[AShareOrder]:
         return list(self.pending)
 
     def accept(self, intent: OrderIntent) -> tuple[OrderFact, AShareOrder | None]:
-        quantity = self.account.round_lot_down(intent.quantity)
-        if quantity <= 0:
-            return OrderFact(intent, 0.0, AShareOrder.REJECTED, "quantity rounds to zero"), None
-        position = self.account.positions.get(intent.code)
+        """Validate the intent; the reducer materializes the resulting order fact."""
+        if intent.account_id != self.account.account_id:
+            return OrderFact(intent, 0, AShareOrder.REJECTED, "account_id does not match"), None
+        requested = float(intent.quantity)
+        quantity = self.account.round_lot_down(requested)
+        selling = intent.side == AShareOrder.SELL
+        position = self.account.positions.get(intent.code) if selling else None
         if (
-            intent.side == AShareOrder.SELL
-            and (position is None or position.available_quantity(
-                intent.timestamp,
-                enforce_t1=self.account.enforce_t1,
-            ) <= 0)
+            position is not None
+            and requested.is_integer()
+            and requested <= position.quantity
+            and requested - quantity == position.quantity % self.account.lot_size
         ):
+            quantity = int(requested)
+        if quantity <= 0:
+            return OrderFact(intent, 0, AShareOrder.REJECTED, "quantity rounds to zero"), None
+        if selling and self.account.available_quantity(intent.code, intent.timestamp) <= 0:
             return OrderFact(intent, quantity, AShareOrder.MARGIN, "no sellable shares"), None
-        order = AShareOrder(
-            order_id=intent.order_id,
-            account_id=intent.account_id,
-            created_at=intent.timestamp,
-            side=intent.side,
-            code=intent.code,
-            quantity=float(quantity),
-            execution_type=intent.execution_type,
-            limit_price=intent.limit_price,
-            trigger_price=intent.trigger_price,
-            valid_until=intent.valid_until,
-            client_id=intent.client_id,
-            source=intent.source,
-            meta=intent.metadata,
-        )
-        return OrderFact(intent, float(quantity), AShareOrder.ACCEPTED), order
+        return OrderFact(intent, quantity, AShareOrder.ACCEPTED), None
 
     def apply_order_fact(self, fact: OrderFact) -> AShareOrder:
         """Apply a confirmed order fact to the matching service projection."""
@@ -114,36 +102,43 @@ class AShareExchange:
         bar: pd.DataFrame,
         timestamp: Any,
     ) -> list[Event]:
+        if not isinstance(bar, pd.DataFrame):
+            raise TypeError("Market bar must be a pandas DataFrame")
+        if not self.pending:
+            return []
         timestamp = pd.Timestamp(timestamp)
+        if timestamp is pd.NaT:
+            raise ValueError("Market bar requires a valid timestamp")
+        assert isinstance(timestamp, pd.Timestamp)
         rows = self._rows_for_orders(bar)
-        remaining_volume = {
-            code: float(row.get("volume"))
-            for code, row in rows.items()
-            if row.get("volume") is not None and self._positive_finite(row.get("volume"))
-        }
+        remaining_volume: dict[str, int] = {}
+        if "volume" in bar.columns:
+            for code, row in rows.items():
+                volume = row["volume"]
+                remaining_volume[code] = (
+                    int(float(volume)) if volume is not None and self._positive_finite(volume) else 0
+                )
         available_cash = self.account.available_cash
         available_quantity = {
-            order.code: self.account.available_quantity(order.code, timestamp)
-            for order in self.pending
-            if order.side == AShareOrder.SELL
+            code: self.account.available_quantity(code, timestamp)
+            for code in {order.code for order in self.pending if order.side == AShareOrder.SELL}
         }
         events: list[Event] = []
-        still_pending: deque[AShareOrder] = deque()
 
-        for order in list(self.pending):
-            row = rows.get(order.code)
+        for order in self.pending:
             status_event = self._status_if_expired(order, timestamp)
             if status_event is not None:
                 events.append(status_event)
                 continue
+            row = rows.get(order.code)
             if row is None:
-                still_pending.append(order)
                 continue
-            matched = self._match(order, row)
-            if matched is None:
-                still_pending.append(order)
+            if any(pd.notna(flag) and bool(flag) for flag in (row.get("suspended"), row.get("st"))):
+                events.append(self._status(
+                    order, timestamp, AShareOrder.UNQUALIFIED, "security is not tradable",
+                ))
                 continue
-            base_price, quantity, triggered = matched
+            base_price, triggered = self._match(order, row)
             if triggered and not order.triggered:
                 events.append(
                     self._status(
@@ -154,17 +149,19 @@ class AShareExchange:
                     )
                 )
             if base_price is None:
-                still_pending.append(order)
                 continue
-            if order.code in remaining_volume:
-                quantity = min(quantity, remaining_volume[order.code])
+            remaining = int(order.remaining)
+            quantity = min(remaining, remaining_volume.get(order.code, remaining))
             if quantity <= 0:
-                still_pending.append(order)
                 continue
             fill_price = float(self.slippage(order, {**row, "base_price": base_price}))
             if not self._positive_finite(fill_price):
-                still_pending.append(order)
                 continue
+            if order.execution_type in {AShareOrder.LIMIT, AShareOrder.STOPLIMIT, AShareOrder.TARGETLIMIT}:
+                limit = order.limit_price
+                if limit is None:
+                    continue
+                fill_price = min(fill_price, limit) if order.side == AShareOrder.BUY else max(fill_price, limit)
             commission = float(self.commission(order, fill_price, quantity))
             if not self._positive_finite(commission) and commission != 0:
                 events.append(
@@ -173,17 +170,6 @@ class AShareExchange:
                         timestamp,
                         AShareOrder.REJECTED,
                         "invalid commission",
-                    )
-                )
-                continue
-            if bool(row.get("suspended", False)) or bool(row.get("st", False)):
-                events.append(
-                    self._status(
-                        order,
-                        timestamp,
-                        AShareOrder.UNQUALIFIED,
-                        "security is not tradable",
-                        triggered=triggered,
                     )
                 )
                 continue
@@ -209,9 +195,8 @@ class AShareExchange:
                     )
                 )
                 continue
-            self._execution_number += 1
             execution = AShareExecution(
-                execution_id=f"execution:{self._execution_number}",
+                execution_id=f"execution:{order.order_id}:{len(order.executions) + 1}",
                 order_id=order.order_id,
                 account_id=order.account_id,
                 timestamp=timestamp,
@@ -221,11 +206,12 @@ class AShareExchange:
                 price=fill_price,
                 commission=commission,
             )
-            will_fill = quantity >= order.remaining - 1e-9
-            if order.side == AShareOrder.BUY:
-                available_cash -= fill_price * quantity + commission
-            else:
-                available_quantity[order.code] = available_quantity.get(order.code, 0.0) - quantity
+            # Reserve resources in queue order without changing the confirmed state.
+            available_cash += execution.cashflow
+            if order.side == AShareOrder.SELL:
+                available_quantity[order.code] -= quantity
+            elif not self.account.enforce_t1 and order.code in available_quantity:
+                available_quantity[order.code] += quantity
             if order.code in remaining_volume:
                 remaining_volume[order.code] -= quantity
             events.append(Event(
@@ -236,36 +222,22 @@ class AShareExchange:
                 event_id=execution.execution_id,
                 record=True,
             ))
-            if will_fill:
-                events.append(
-                    self._status(
-                        order,
-                        timestamp,
-                        AShareOrder.FILLED,
-                        triggered=triggered,
-                    )
-                )
-            else:
-                still_pending.append(order)
-                events.append(
-                    self._status(
-                        order,
-                        timestamp,
-                        AShareOrder.PARTIAL,
-                        triggered=triggered,
-                    )
-                )
-        self.pending = still_pending
+            status = AShareOrder.FILLED if quantity == order.remaining else AShareOrder.PARTIAL
+            events.append(self._status(order, timestamp, status, triggered=triggered))
         return events
 
     def _rows_for_orders(self, bar: pd.DataFrame) -> dict[str, dict[str, Any]]:
-        if not isinstance(bar, pd.DataFrame):
-            raise TypeError("Market bar must be a pandas DataFrame")
-        codes = {order.code for order in self.pending}
-        rows: dict[str, dict[str, Any]] = {}
-        for code, row in bar.loc[[str(value) in codes for value in bar.index]].iterrows():
-            rows.setdefault(str(code), row.to_dict())
-        return rows
+        index = bar.index.map(str)
+        if not index.is_unique:
+            raise ValueError("Duplicate security codes in market bar")
+        codes = list(dict.fromkeys(order.code for order in self.pending))
+        found = [(code, pos) for code, pos in zip(codes, index.get_indexer(codes)) if pos >= 0]
+        selected = bar.iloc[[pos for _, pos in found]]
+        columns = tuple(selected.columns)
+        return {
+            code: dict(zip(columns, values))
+            for (code, _), values in zip(found, selected.itertuples(index=False, name=None))
+        }
 
     def _status_if_expired(
         self,
@@ -304,57 +276,61 @@ class AShareExchange:
             sequence=sequence,
         )
 
-    def _match(self, order: AShareOrder, row: dict[str, Any]) -> tuple[float | None, float, bool] | None:
+    def _match(self, order: AShareOrder, row: dict[str, Any]) -> tuple[float | None, bool]:
         try:
-            opening = float(row.get("open", row.get("close")))
+            opening = float(row["open"])
             high = float(row.get("high", opening))
             low = float(row.get("low", opening))
-        except (TypeError, ValueError):
-            return None
+        except (KeyError, TypeError, ValueError):
+            return None, order.triggered
         if not all(self._positive_finite(value) for value in (opening, high, low)):
-            return None
-        triggered = order.triggered
-        base: float | None = None
-        if order.execution_type == AShareOrder.MARKET:
-            base = opening
-        elif order.execution_type == AShareOrder.LIMIT:
-            base = self._limit(order, high, low)
-        elif order.execution_type in {AShareOrder.STOP, AShareOrder.TARGET}:
-            if order.side == AShareOrder.BUY and high >= float(order.trigger_price):
-                base, triggered = max(opening, float(order.trigger_price)), True
-            elif order.side == AShareOrder.SELL and low <= float(order.trigger_price):
-                base, triggered = min(opening, float(order.trigger_price)), True
-        if order.execution_type in {AShareOrder.STOPLIMIT, AShareOrder.TARGETLIMIT}:
-            if order.trigger_price is None and not order.triggered:
-                return None
-            if not order.triggered:
-                hit = (high >= float(order.trigger_price)) if order.side == AShareOrder.BUY else (low <= float(order.trigger_price))
-                if not hit:
-                    return None
-                triggered = True
-                if order.execution_type == AShareOrder.TARGETLIMIT:
-                    return None, 0.0, True
-            base = self._limit(order, high, low)
-        if base is None:
-            return (None, 0.0, triggered) if triggered else None
-        quantity = order.remaining
-        if "volume" in row:
-            volume = row.get("volume")
-            if volume is None or not self._positive_finite(volume):
-                return None
-            quantity = min(quantity, float(volume))
-        if order.execution_type in {AShareOrder.LIMIT, AShareOrder.STOPLIMIT, AShareOrder.TARGETLIMIT}:
-            if order.limit_price is None:
-                return None
-            base = min(base, float(order.limit_price)) if order.side == AShareOrder.BUY else max(base, float(order.limit_price))
-        return base, quantity, triggered
+            return None, order.triggered
+
+        kind = order.execution_type
+        if kind == AShareOrder.MARKET:
+            return opening, order.triggered
+        if kind == AShareOrder.LIMIT or (
+            order.triggered and kind in {AShareOrder.STOPLIMIT, AShareOrder.TARGETLIMIT}
+        ):
+            return self._limit(order, high, low), order.triggered
+
+        trigger = order.trigger_price
+        if trigger is None:
+            return None, order.triggered
+        buy = order.side == AShareOrder.BUY
+        extreme = high if buy else low
+        opened_triggered = opening >= trigger if buy else opening <= trigger
+        if not opened_triggered and not (extreme >= trigger if buy else extreme <= trigger):
+            return None, order.triggered
+        if kind in {AShareOrder.STOP, AShareOrder.TARGET}:
+            return (max(opening, trigger) if buy else min(opening, trigger)), True
+        if kind == AShareOrder.TARGETLIMIT:
+            return None, True
+        if kind == AShareOrder.STOPLIMIT:
+            limit = order.limit_price
+            if limit is None:
+                return None, True
+            if not opened_triggered:
+                # The opposing extreme may have occurred before the trigger.
+                # Only a qualifying triggering extreme or close proves eligibility.
+                close = row.get("close")
+                witness = extreme
+                if close is not None and self._positive_finite(close):
+                    witness = min(extreme, float(close)) if buy else max(extreme, float(close))
+                if (buy and witness > limit) or (not buy and witness < limit):
+                    return None, True
+            return self._limit(order, high, low), True
+        return None, order.triggered
 
     @staticmethod
     def _limit(order: AShareOrder, high: float, low: float) -> float | None:
-        if order.side == AShareOrder.BUY and low <= float(order.limit_price):
-            return min(high, float(order.limit_price))
-        if order.side == AShareOrder.SELL and high >= float(order.limit_price):
-            return max(low, float(order.limit_price))
+        limit = order.limit_price
+        if limit is None:
+            return None
+        if order.side == AShareOrder.BUY and low <= limit:
+            return min(high, limit)
+        if order.side == AShareOrder.SELL and high >= limit:
+            return max(low, limit)
         return None
 
     @staticmethod

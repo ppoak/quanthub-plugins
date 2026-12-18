@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from math import isfinite
-from typing import Any, Iterable
+from typing import Any
 
 import pandas as pd
 
@@ -86,9 +87,24 @@ class AShareOrder:
     def comm(self) -> float:
         return self.commission
 
-    def attach(self, execution: "AShareExecution") -> None:
-        if execution.quantity <= 0 or execution.quantity > self.remaining + 1e-9:
+    def validate_execution(self, execution: AShareExecution) -> None:
+        if (execution.order_id, execution.account_id, execution.code, execution.side) != (
+            self.order_id, self.account_id, self.code, self.side
+        ):
+            raise ValueError(f"Execution does not match order: {self.order_id}")
+        if self.status in self.TERMINAL or execution.timestamp <= self.created_at:
+            raise ValueError(f"Order is not eligible for execution: {self.order_id}")
+        if self.valid_until is not None and execution.timestamp > self.valid_until:
+            raise ValueError(f"Execution after order deadline: {self.order_id}")
+        if self.execution_type in {self.LIMIT, self.STOPLIMIT, self.TARGETLIMIT} and self.limit_price is not None and (
+            (self.side == self.BUY and execution.price > self.limit_price)
+            or (self.side == self.SELL and execution.price < self.limit_price)
+        ):
+            raise ValueError(f"Execution violates limit price: {self.order_id}")
+        if execution.quantity > self.remaining:
             raise ValueError(f"Execution quantity exceeds order remaining: {self.order_id}")
+
+    def attach(self, execution: AShareExecution) -> None:
         self.executions.append(execution.execution_id)
         self.filled += execution.quantity
         self.amount += execution.price * execution.quantity
@@ -128,8 +144,8 @@ class OrderIntent:
     def __post_init__(self) -> None:
         if self.side not in {AShareOrder.BUY, AShareOrder.SELL}:
             raise ValueError(f"Unsupported order side: {self.side}")
-        if not self.code:
-            raise ValueError("Order code must not be empty")
+        if not self.code or not self.account_id or not self.order_id:
+            raise ValueError("Order code, account_id and order_id are required")
         if not isfinite(float(self.quantity)) or float(self.quantity) <= 0:
             raise ValueError("Order quantity must be positive and finite")
         if self.execution_type not in {
@@ -144,6 +160,11 @@ class OrderIntent:
         object.__setattr__(self, "timestamp", pd.Timestamp(self.timestamp))
         if self.valid_until is not None:
             object.__setattr__(self, "valid_until", pd.Timestamp(self.valid_until))
+        if pd.isna(self.timestamp) or (self.valid_until is not None and pd.isna(self.valid_until)):
+            raise ValueError("Order times must not be NaT")
+        for price in (self.limit_price, self.trigger_price):
+            if price is not None and (not isfinite(price) or price <= 0):
+                raise ValueError("Order prices must be positive and finite")
         if self.execution_type in {
             AShareOrder.LIMIT,
             AShareOrder.STOPLIMIT,
@@ -206,8 +227,14 @@ class AShareExecution:
         object.__setattr__(self, "timestamp", pd.Timestamp(self.timestamp))
         if self.side not in {AShareOrder.BUY, AShareOrder.SELL}:
             raise ValueError(f"Execution side must be BUY or SELL: {self.side}")
-        if self.quantity <= 0 or self.price <= 0:
-            raise ValueError("Execution quantity and price must be positive")
+        if not all((self.execution_id, self.order_id, self.account_id, self.code)) or pd.isna(self.timestamp):
+            raise ValueError("Execution identity and timestamp are required")
+        if self.quantity <= 0 or not float(self.quantity).is_integer():
+            raise ValueError("Execution quantity must be a positive whole number of shares")
+        if not isfinite(self.price) or self.price <= 0 or not isfinite(self.commission) or self.commission < 0:
+            raise ValueError("Invalid execution price or commission")
+        if not isfinite(self.cashflow):
+            raise ValueError("Non-finite execution cash flow")
 
     @property
     def datetime(self) -> pd.Timestamp:
@@ -242,7 +269,8 @@ class CashDividend:
 
     @property
     def net_per_share(self) -> float:
-        return float(self.cash_per_share) * (1.0 - float(self.tax_rate))
+        assert self.tax_rate is not None
+        return float(self.cash_per_share) * (1.0 - self.tax_rate)
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,16 +327,18 @@ class Valuation:
         bar: Any,
         *,
         codes: Iterable[str] | None = None,
-    ) -> "Valuation":
+    ) -> Valuation:
         values: list[tuple[str, float]] = []
-        selected = None if codes is None else {str(code) for code in codes}
-        for code, value in bar["close"].items():
-            if selected is not None and str(code) not in selected:
+        close = bar["close"]
+        selected = close.index if codes is None else sorted(codes)
+        for code in selected:
+            value = close.get(code)
+            if value is None or pd.isna(value):
                 continue
             price = float(value)
             if isfinite(price) and price > 0:
                 values.append((str(code), price))
-        return cls(pd.Timestamp(timestamp), tuple(values))
+        return cls(timestamp, tuple(values))
 
     def as_mapping(self) -> dict[str, float]:
         return dict(self.prices)

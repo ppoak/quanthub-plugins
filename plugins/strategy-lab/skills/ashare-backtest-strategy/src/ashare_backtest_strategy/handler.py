@@ -7,53 +7,45 @@ from typing import Any
 
 from base_strategy import BaseEventHandler, BaseEventReducer, Event
 
-from .account import AShareState
 from .model import (
     AShareExecution,
+    AShareOrder,
     CashDividend,
     CashFlow,
     MarketBar,
     OrderFact,
     OrderIntent,
     OrderStatusFact,
-    Snapshot,
     StockSplit,
     Valuation,
 )
+from .view import StateView
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class AShareContext:
     """Strategy and external-handler view over the shared event context."""
 
     event: Event
-    engine_context: Any
-    backtest: Any
+    _context: Any
+    _order_factory: Any
 
     @property
     def now(self):
         return self.event.timestamp
 
     @property
-    def state(self) -> AShareState:
-        return self.engine_context.state
-
-    @property
-    def engine(self):
-        return self.engine_context.engine
-
-    @property
-    def services(self):
-        return self.engine_context.services
+    def state(self) -> StateView:
+        return StateView(self._context.state, self.now)
 
     def emit(self, event: Event) -> Event:
-        return self.engine.schedule(event)
+        return self._context.emit(event)
 
     def create(self, event_type: str, payload: Any = None, **kwargs: Any) -> Event:
-        return self.engine_context.create(event_type, payload, **kwargs)
+        return self._context.create(event_type, payload, **kwargs)
 
     def order(self, code: str, side: str, quantity: float, **kwargs: Any) -> Event:
-        return self.backtest.create_order_event(
+        return self._order_factory(
             self.now,
             code,
             side,
@@ -68,7 +60,7 @@ class MarketCycleHandler(BaseEventHandler):
     """Match pending orders, mark the account, then invoke the strategy."""
 
     def __init__(self, backtest: Any) -> None:
-        super().__init__("MARKET_BAR")
+        super().__init__("MATCH_BAR")
         self.backtest = backtest
 
     def handle(self, event: Event, context: Any) -> tuple[Event, ...]:
@@ -125,7 +117,7 @@ class StrategyBarHandler(BaseEventHandler):
         strategy = self.backtest.strategy
         result: Any = ()
         if strategy is not None:
-            view = AShareContext(event, context, self.backtest)
+            view = AShareContext(event, context, self.backtest.create_order_event)
             callback = getattr(strategy, "on_bar", strategy)
             result = callback(event.payload.bar, view)
         events: list[Event] = []
@@ -147,10 +139,13 @@ class SnapshotHandler(BaseEventHandler):
     """Create the snapshot only after same-time facts have been reduced."""
 
     def __init__(self, backtest: Any) -> None:
-        super().__init__("STRATEGY_BAR")
+        super().__init__("CLOSE_BAR")
         self.backtest = backtest
 
     def handle(self, event: Event, context: Any) -> Event:
+        queue = context.engine.queue
+        if queue and queue[0][0] == event.timestamp:
+            return context.create("CLOSE_BAR", source_id="account")
         return context.create(
             "SNAPSHOT",
             self.backtest.account.snapshot(event.timestamp),
@@ -167,7 +162,7 @@ class OrderIntentHandler(BaseEventHandler):
         super().__init__("ORDER_INTENT")
         self.backtest = backtest
 
-    def handle(self, event: Event, context: Any) -> Event:
+    def handle(self, event: Event, context: Any) -> Event | None:
         return self.backtest.accept_intent_event(event.payload, event.timestamp)
 
 
@@ -177,7 +172,18 @@ class OrderFactReducer(BaseEventReducer):
 
     def reduce(self, event: Event, context: Any) -> None:
         fact: OrderFact = event.payload
-        order = context.services["exchange"].apply_order_fact(fact)
+        intent = fact.intent
+        exchange = context.services["exchange"]
+        if intent.timestamp != event.timestamp or intent.order_id in context.state.orders:
+            raise ValueError(f"Invalid or duplicate order fact: {intent.order_id}")
+        if (event.event_type == "ORDER_ACCEPTED") != (fact.status == AShareOrder.ACCEPTED):
+            raise ValueError(f"Inconsistent acceptance status: {intent.order_id}")
+        if fact.status == AShareOrder.ACCEPTED and (
+            intent.account_id != context.state.account.account_id or not 0 < fact.quantity <= intent.quantity
+            or not float(fact.quantity).is_integer()
+        ):
+            raise ValueError(f"Invalid accepted order: {intent.order_id}")
+        order = exchange.apply_order_fact(fact)
         context.state.orders[order.order_id] = order
 
 
@@ -190,7 +196,14 @@ class OrderStatusReducer(BaseEventReducer):
         order = context.state.orders.get(fact.order_id)
         if order is None:
             raise ValueError(f"Order status has no accepted order: {fact.order_id}")
-        order.apply_status(fact.status, reason=fact.reason, triggered=fact.triggered)
+        if fact.timestamp != event.timestamp or fact.timestamp < order.created_at:
+            raise ValueError(f"Invalid order status time: {order.order_id}")
+        if order.status in AShareOrder.TERMINAL and order.status != fact.status:
+            raise ValueError(f"Cannot change a terminal order: {order.order_id}")
+        if fact.status not in AShareOrder.TERMINAL | {AShareOrder.TRIGGERED, AShareOrder.PARTIAL}:
+            raise ValueError(f"Unsupported order status: {fact.status}")
+        if fact.status in {AShareOrder.PARTIAL, AShareOrder.FILLED} and fact.status != order.status:
+            raise ValueError(f"Missing execution for status: {fact.status}")
         context.services["exchange"].apply_order_status(order, fact)
 
 
@@ -203,10 +216,14 @@ class ExecutionReducer(BaseEventReducer):
         order = context.state.orders.get(fact.order_id)
         if order is None:
             raise ValueError(f"Execution has no accepted order: {fact.order_id}")
-        if fact.execution_id not in order.executions:
-            order.attach(fact)
-            context.state.account.apply_execution(fact)
-            context.state.executions.append(fact)
+        if fact.timestamp != event.timestamp or fact.execution_id != event.event_id:
+            raise ValueError(f"Inconsistent execution identity: {fact.execution_id}")
+        order.validate_execution(fact)
+        context.state.account.apply_execution(fact)
+        order.attach(fact)
+        context.state.executions.append(fact)
+        if order.status == AShareOrder.FILLED:
+            context.services["exchange"].pending.remove(order)
 
 
 class ValuationReducer(BaseEventReducer):
@@ -225,8 +242,9 @@ class SnapshotReducer(BaseEventReducer):
         super().__init__("SNAPSHOT")
 
     def reduce(self, event: Event, context: Any) -> None:
-        if not context.state.snapshots or context.state.snapshots[-1] != event.payload:
-            context.state.snapshots.append(event.payload)
+        if event.payload != context.state.account.snapshot(event.timestamp):
+            raise ValueError(f"Snapshot does not match account at {event.timestamp}")
+        context.state.snapshots.append(event.payload)
 
 
 class CashDividendReducer(BaseEventReducer):
@@ -269,10 +287,13 @@ class CashFlowReducer(BaseEventReducer):
         flow: CashFlow = event.payload
         if flow.account_id != context.state.account.account_id:
             raise ValueError(f"Cash flow account does not match: {flow.account_id}")
-        if any(existing.flow_id == flow.flow_id for existing in context.state.cash_flows):
+        prior = context.state.cash_flows.get(flow.flow_id)
+        if prior is not None:
+            if prior != flow:
+                raise ValueError(f"Conflicting cash flow: {flow.flow_id}")
             return
-        context.state.account.cash += flow.amount
-        context.state.cash_flows.append(flow)
+        context.state.account.apply_cash_flow(flow)
+        context.state.cash_flows[flow.flow_id] = flow
 
 
 __all__ = [
@@ -284,8 +305,8 @@ __all__ = [
     "OrderFactReducer",
     "OrderIntentHandler",
     "OrderStatusReducer",
-    "SnapshotReducer",
     "SnapshotHandler",
+    "SnapshotReducer",
     "StockSplitReducer",
     "StrategyBarHandler",
     "ValuationReducer",

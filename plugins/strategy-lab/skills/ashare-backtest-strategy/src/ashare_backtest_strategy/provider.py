@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
-from dataclasses import replace
 from typing import Any
 
 import pandas as pd
-
 from base_strategy import BaseEventSource, Event
 
 from .model import CashDividend, CashFlow, MarketBar, StockSplit
@@ -21,31 +19,53 @@ class MarketBarProvider(BaseEventSource):
         self._bars = bars
 
     def raw_events(self) -> Iterator[Event]:
+        previous = None
         for timestamp, bar in self._bars:
+            payload = MarketBar(timestamp, bar)
+            if payload.timestamp == previous:
+                raise ValueError(f"Duplicate market timestamp: {timestamp}")
+            previous = payload.timestamp
+            if not bar.index.is_unique:
+                raise ValueError("Duplicate security codes in market bar")
             yield Event(
                 "MARKET_BAR",
-                pd.Timestamp(timestamp),
-                MarketBar(pd.Timestamp(timestamp), bar),
+                payload.timestamp,
+                payload,
                 sequence=0,
                 source_id=self.source_id,
             )
 
 
-class IterableAshareProvider(BaseEventSource):
+class IterableAshareProvider:
     """Wrap external A-share events without materializing them."""
 
     def __init__(self, values: Iterable[Event], *, source_id: str = "external") -> None:
-        super().__init__(source_id)
+        self.source_id = source_id
         self._values = values
 
-    def raw_events(self) -> Iterable[Event]:
+    def events(self, *, start: Any = None, end: Any = None) -> Iterable[Event]:
         for event in self._values:
             if not isinstance(event, Event):
                 raise TypeError("A-share event providers must yield Event values")
-            if event.source_id != self.source_id:
-                yield replace(event, source_id=self.source_id)
-            else:
+            if end is not None and event.timestamp > end:
+                break
+            if start is None or event.timestamp >= start:
                 yield event
+
+
+class ContinuationSource:
+    """Reject accidental overlap with a settled timestamp, including timers."""
+
+    def __init__(self, source: Any, through: pd.Timestamp) -> None:
+        self.source_id = source.source_id
+        self._source = source
+        self._through = through
+
+    def events(self, *, start: Any = None, end: Any = None) -> Iterator[Event]:
+        for event in self._source.events(start=start, end=end):
+            if event.timestamp <= self._through:
+                raise ValueError(f"Input overlaps the restored journal: {event.timestamp}")
+            yield event
 
 
 class TimerProvider(BaseEventSource):

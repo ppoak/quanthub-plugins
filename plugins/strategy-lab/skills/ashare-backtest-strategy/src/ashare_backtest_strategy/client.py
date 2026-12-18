@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pandas as pd
-
 from .model import AShareOrder, OrderIntent
 
 
@@ -13,15 +11,11 @@ class AShareClient:
     """Create strategy intents; the event engine performs acceptance and matching."""
 
     def __init__(self, *, client_id: str = "strategy", account_id: str = "backtest") -> None:
+        if not client_id:
+            raise ValueError("client_id is required")
         self.client_id = str(client_id)
         self.account_id = str(account_id)
         self._sequence = 0
-        self._backtest: Any | None = None
-
-    def connect(self, backtest: Any) -> dict[str, Any]:
-        self._backtest = backtest
-        self.account_id = backtest.account.account_id
-        return {"account_id": self.account_id, "lot_size": backtest.account.lot_size}
 
     def intent(
         self,
@@ -38,9 +32,9 @@ class AShareClient:
     ) -> OrderIntent:
         self._sequence += 1
         return OrderIntent(
-            order_id=f"order:{self._sequence}",
+            order_id=f"client:{self.client_id}:{self._sequence}",
             account_id=self.account_id,
-            timestamp=pd.Timestamp(timestamp),
+            timestamp=timestamp,
             side=side,
             code=code,
             quantity=float(quantity),

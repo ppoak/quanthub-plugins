@@ -42,6 +42,25 @@ class AShareAccount:
         self.lot_size = int(lot_size)
         self.enforce_t1 = bool(enforce_t1)
         self.positions: dict[str, ASharePosition] = {}
+        self._period_start = self.cash
+        self._growth = 1.0
+        self._funded = self.cash > 0
+
+    def _period_growth(self) -> float:
+        return self.net_asset_value / self._period_start if self._period_start else 1.0
+
+    @property
+    def time_weighted_return(self) -> float | None:
+        return self._growth * self._period_growth() - 1.0 if self._funded else None
+
+    def apply_cash_flow(self, flow: CashFlow) -> None:
+        balance = self.cash + flow.amount
+        if not math.isfinite(balance) or balance < 0:
+            raise ValueError("Cash flow exceeds available cash or balance range")
+        self._growth *= self._period_growth()
+        self.cash = balance
+        self._period_start = self.net_asset_value
+        self._funded = self._funded or self._period_start > 0
 
     @property
     def available_cash(self) -> float:
@@ -94,7 +113,7 @@ class AShareAccount:
     def apply_execution(self, execution: AShareExecution) -> None:
         if execution.account_id != self.account_id:
             raise ValueError(f"Execution account does not match: {execution.account_id}")
-        if execution.side == AShareOrder.BUY and execution.cashflow + self.cash < -1e-9:
+        if execution.cashflow + self.cash < -1e-9 or not math.isfinite(self.cash + execution.cashflow):
             raise ValueError("Execution exceeds available cash")
         if execution.side == AShareOrder.SELL and self.available_quantity(execution.code, execution.timestamp) < execution.quantity:
             raise ValueError("Execution exceeds sellable quantity")
@@ -127,7 +146,7 @@ class AShareAccount:
 
     def snapshot(self, timestamp: Any) -> Snapshot:
         return Snapshot(
-            timestamp=pd.Timestamp(timestamp),
+            timestamp=timestamp,
             cash=self.cash,
             market_value=self.market_value,
             net_asset_value=self.net_asset_value,
@@ -150,7 +169,7 @@ class AShareState:
     executions: list[AShareExecution] = field(default_factory=list)
     snapshots: list[Snapshot] = field(default_factory=list)
     corporate_actions: list[CashDividend | StockSplit] = field(default_factory=list)
-    cash_flows: list[CashFlow] = field(default_factory=list)
+    cash_flows: dict[str, CashFlow] = field(default_factory=dict)
     valuations: list[pd.Timestamp] = field(default_factory=list)
 
 
