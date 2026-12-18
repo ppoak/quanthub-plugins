@@ -24,19 +24,19 @@ EventSource → EventQueue(timestamp, sequence) → EventHandler → Event
                                                 EventJournal / Recorder
 ```
 
-```python
-while engine.queue:
-    event = heapq.heappop(engine.queue)
-    engine.clock = event.timestamp
-    for child in dispatch(event):
-        engine.schedule(child)
-```
-
-队列的业务排序只有 `(event.timestamp, event.sequence)`。技术计数器只防止 Python 比较 payload，不参与业务排序；重复序号直接报错。处理器返回未指定 sequence 的子事件时，引擎将它追加到同一时间点的末尾。
+1. 启动时从每个非空来源取一条窗口内事件作为游标。比较各游标和队首的时间戳，推进到最早时刻。
+2. 只补读命中该时刻的来源，读齐该时刻的全部输入，保留各源下一时刻的第一条。先保留所有显式序号，再给省略序号的输入续号。
+3. 从唯一的事件堆按 `(timestamp, sequence)` 逐条派发，Handler 返回的 Event 经 `schedule()` 进入同一个堆。同一时刻处理完毕即删除对应的序号索引。队列为空但仍有源时继续推进。
 
 ## Provider 与动态事件
 
-每个 Provider 通过 `EventSource.events()` 提供事件。引擎启动时将所有 Provider 的事件放入同一个优先队列；处理事件产生的子事件再次调用 `schedule()`，不使用第二套命令、定时器或事实队列。公司行动和策略定时器只是不同来源的普通 Event。
+`EventSource.events(start=..., end=...)` 按时间戳非递减地产出 Event。同一时间戳内显式序号可以乱序。`run()` 的时间窗只过滤来源，包含两个端点，遇到第一条超过上界的事件即停止该源。自定义 Provider 应尽量在读取时下推时间窗。时间倒退、非法输入和读取异常会中止运行，关闭可关闭的迭代器，已执行的归约不回滚。
+
+`sequence` 是非负整数。多个来源在同一时刻都省略序号时无法判断先后，引擎会报错；用显式序号表达业务顺序。若只有一个来源省略序号，其自动事件按该源输出顺序排在显式序号之后。重复键、回插过去的时间或当前及更早的序号均报错。
+
+例如当前时刻已有序号 10、30，处理 10 时可指定 20 插入，或省略序号以分配 31。对于尚未到达的时间戳，`schedule()` 和 `ctx.emit()` 返回的自动事件暂时保留 `sequence=None`。到达该时刻后，先确定 Provider 的序号，再按提交顺序给待定事件续号；Handler 只收到序号已确定的事件。
+
+调度内存取决于活跃源数、当前时间戳的事件数和已提交的未来事件数。同一时间戳必须是有限批次。`IterableEventSource` 不复制输入集合；传入整段行情列表、策略保留历史、内存 Journal 保存事件及去重 ID、Recorder 保留投影，均会额外占用内存。
 
 ## 状态与记录
 

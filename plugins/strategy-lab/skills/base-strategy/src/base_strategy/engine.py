@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import heapq
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from typing import Any, TypeAlias
 
@@ -12,7 +13,7 @@ import pandas as pd
 from .events import Event
 from .handlers import EventHandler, HandlerRegistry
 from .journal import EventJournal
-from .providers import EventSource
+from .providers import EventSource, time_bound, windowed_events
 from .recorders import Recorder
 from .state import StateStore
 
@@ -28,7 +29,7 @@ class EventContext:
     services: Mapping[str, Any]
 
     def emit(self, event: Event) -> Event:
-        """Schedule a follow-up event and return its assigned event."""
+        """Schedule a follow-up; future automatic sequences resolve at dispatch time."""
         return self.engine.schedule(event)
 
     def create(
@@ -55,6 +56,7 @@ class EventContext:
 
 
 EventResult: TypeAlias = Event | Iterable[Event] | None
+SourceHeads: TypeAlias = dict[pd.Timestamp, list[tuple[Event, Iterator[Event]]]]
 
 
 class EventEngine:
@@ -112,15 +114,23 @@ class EventEngine:
     def schedule(self, event: Event) -> Event:
         """Put an event into the single priority queue.
 
-        Business priority is exactly ``(timestamp, sequence)``. The queue
-        counter only prevents Python from comparing Event payloads.
+        Future automatic sequences stay unresolved until all inputs at that
+        timestamp are known. Only resolved events can be dispatched.
         """
-        timestamp = pd.Timestamp(event.timestamp)
+        timestamp = event.timestamp
         if self.now is not None and timestamp < self.now:
             raise ValueError("Cannot schedule an event in the past")
+        if self._finished:
+            raise RuntimeError("EventEngine has finished")
         sequence = event.sequence
         if sequence is None:
+            if timestamp != self.now:
+                # -1 is a pending assignment, never a business sequence.
+                heapq.heappush(self._queue, (timestamp, -1, self._queue_counter, event))
+                self._queue_counter += 1
+                return event
             sequence = self._next_sequences.get(timestamp, 0)
+            event = replace(event, sequence=sequence)
         processing_sequence = self._processing.sequence if self._processing else None
         if (
             self._processing is not None
@@ -136,41 +146,77 @@ class EventEngine:
             raise ValueError(
                 f"Duplicate event sequence at timestamp {timestamp}: {sequence}"
             )
-        assigned = replace(event, timestamp=timestamp, sequence=sequence)
         used.add(sequence)
         self._next_sequences[timestamp] = max(
             self._next_sequences.get(timestamp, 0), sequence + 1
         )
-        heapq.heappush(self._queue, (timestamp, sequence, self._queue_counter, assigned))
+        heapq.heappush(self._queue, (timestamp, sequence, self._queue_counter, event))
         self._queue_counter += 1
-        return assigned
+        return event
 
     def run(self, *, start: Any | None = None, end: Any | None = None) -> Any:
         """Prime sources and process the queue until it is empty."""
         if self._running or self._finished:
             raise RuntimeError("EventEngine can only run once")
-        start_ts = pd.Timestamp(start) if start is not None else None
-        end_ts = pd.Timestamp(end) if end is not None else None
+        start_ts, end_ts = time_bound(start), time_bound(end)
         if start_ts is not None and end_ts is not None and start_ts > end_ts:
             raise ValueError("start must not be later than end")
-        for source in self._sources:
-            for event in source.events(start=start_ts, end=end_ts):
-                timestamp = pd.Timestamp(event.timestamp)
-                if start_ts is not None and timestamp < start_ts:
-                    continue
-                if end_ts is not None and timestamp > end_ts:
-                    continue
-                self.schedule(event)
         self._running = True
         try:
-            while self._queue:
-                timestamp, _, _, event = heapq.heappop(self._queue)
-                self.now = timestamp
-                self._process(event)
+            with ExitStack() as readers:
+                heads = self._prime_sources(readers, start_ts, end_ts)
+                while heads or self._queue:
+                    timestamp = min(heads) if heads else self._queue[0][0]
+                    if self._queue and self._queue[0][0] < timestamp:
+                        timestamp = self._queue[0][0]
+                    self.now = timestamp
+                    if timestamp in heads:
+                        self._read_timestamp(timestamp, heads)
+                    while self._queue and self._queue[0][:2] == (timestamp, -1):
+                        self.schedule(heapq.heappop(self._queue)[3])
+                    while self._queue and self._queue[0][0] == timestamp:
+                        self._process(heapq.heappop(self._queue)[3])
+                    del self._used_sequences[timestamp], self._next_sequences[timestamp]
         finally:
+            self._queue.clear()
+            self._used_sequences.clear()
+            self._next_sequences.clear()
             self._running = False
             self._finished = True
         return self.state
+
+    def _prime_sources(
+        self, readers: ExitStack, start: pd.Timestamp | None, end: pd.Timestamp | None
+    ) -> SourceHeads:
+        heads: SourceHeads = {}
+        for source in self._sources:
+            values = source.events(start=start, end=end)
+            stream = readers.enter_context(closing(windowed_events(values, start, end)))
+            first = next(stream, None)
+            if first is not None:
+                heads.setdefault(first.timestamp, []).append((first, stream))
+        return heads
+
+    def _read_timestamp(self, timestamp: pd.Timestamp, heads: SourceHeads) -> None:
+        """Reserve explicit keys before assigning automatic ones or running handlers."""
+        automatic: list[Event] = []
+        for event, stream in heads.pop(timestamp):
+            has_automatic = bool(automatic)
+            while event.timestamp == timestamp:
+                if event.sequence is not None:
+                    self.schedule(event)
+                elif has_automatic:
+                    raise ValueError(f"Multiple sources at {timestamp} need explicit sequences")
+                else:
+                    automatic.append(event)
+                following = next(stream, None)
+                if following is None:
+                    break
+                event = following
+            else:
+                heads.setdefault(event.timestamp, []).append((event, stream))
+        for event in automatic:
+            self.schedule(event)
 
     def _process(self, event: Event) -> None:
         if event.record and self.journal.contains(event):
@@ -179,7 +225,7 @@ class EventEngine:
         try:
             context = EventContext(
                 engine=self,
-                now=pd.Timestamp(event.timestamp),
+                now=event.timestamp,
                 event=event,
                 state=self.state,
                 services=self.services,

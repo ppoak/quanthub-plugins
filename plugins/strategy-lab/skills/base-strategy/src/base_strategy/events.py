@@ -26,10 +26,12 @@ class Event:
 
     def __post_init__(self) -> None:
         timestamp = pd.Timestamp(self.timestamp)
+        if timestamp is pd.NaT:
+            raise ValueError("timestamp must not be NaT")
         if not self.event_type:
             raise ValueError("event_type must not be empty")
-        if self.sequence is not None and self.sequence < 0:
-            raise ValueError("sequence must be non-negative")
+        if self.sequence is not None and (type(self.sequence) is not int or self.sequence < 0):
+            raise ValueError("sequence must be a non-negative integer")
         if self.record and not self.event_id:
             raise ValueError("recorded events require event_id")
         object.__setattr__(self, "timestamp", timestamp)
