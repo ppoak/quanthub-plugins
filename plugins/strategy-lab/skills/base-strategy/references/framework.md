@@ -1,21 +1,42 @@
-# 策略框架运行模型
+# 单队列事件驱动运行模型
 
 ## 组件
 
 | 组件 | 核心职责 |
 |---|---|
-| `Strategy` | 根据输入数据形成交易意图 |
-| `Client` | 提供买入、卖出和撤单接口 |
-| `Exchange` | 管理已接受订单，并产生订单状态与成交事实 |
-| `Account` | 保存初始资金、当前现金和持仓状态 |
-| `Ledger` | 记录终态订单和已确认成交，供后续回放 |
-| `Store` | 汇集并去重订单、成交事实，提供导出能力 |
-| `Evaluator` | 根据成交事实、价格序列和初始状态计算净值与绩效指标 |
+| `EventSource` | 提供行情、公司行动、定时器或用户事件 |
+| `EventEngine` | 维护唯一优先队列并推进虚拟时间 |
+| `EventHandler` | 订阅事件并返回后续事件 |
+| `EventReducer` | 将确认事件应用到状态 |
+| `EventJournal` | 保存确认事件并按 `event_id` 去重 |
+| `Recorder` | 生成净值、成交、信号或报告投影 |
 
-`Order` 是交易意图，`Execution` 是成交事实，`Position` 是当前持仓状态。策略经 `Client` 发起交易；订单进入 `Exchange` 管理；确认成交后，账户状态同步更新，事实写入 `Ledger` 并汇集到 `Store`。评估器可从成交与价格数据重建持仓和净值。
+所有运行对象统一为 `Event`。事件只包含业务时间、同时间顺序 `sequence`、类型和 payload。策略意图、订单接受、成交、现金分红和持仓调整由不同 `event_type` 表达，而不是由不同队列类型表达。
 
-## 事实与评估
+## 事件循环
 
-`BaseLedger` 和 `Store` 都按订单或成交标识去重。账本保留终态订单与已确认成交；`Store` 适用于汇集、导出订单和成交集合。净值、持仓、市值和交易统计可从成交事实复算。
+```text
+EventSource → EventQueue(timestamp, sequence) → EventHandler → Event
+                                                        ↓
+                                    recorded Event → Reducer → StateStore
+                                                        ↓
+                                                EventJournal / Recorder
+```
 
-价格矩阵以 bar 时间为索引、证券代码为列；成交时间对齐至其对应的估值点。`evaluate_executions` 返回包含期初资金、期末净值、收益、回撤、波动和交易统计的指标序列。入金和出金按时间计入收益分段，缺失估值区间有现金流时不会跨段计算。
+```python
+while engine.queue:
+    event = heapq.heappop(engine.queue)
+    engine.clock = event.timestamp
+    for child in dispatch(event):
+        engine.schedule(child)
+```
+
+队列的业务排序只有 `(event.timestamp, event.sequence)`。技术计数器只防止 Python 比较 payload，不参与业务排序；重复序号直接报错。处理器返回未指定 sequence 的子事件时，引擎将它追加到同一时间点的末尾。
+
+## Provider 与动态事件
+
+每个 Provider 通过 `EventSource.events()` 提供事件。引擎启动时将所有 Provider 的事件放入同一个优先队列；处理事件产生的子事件再次调用 `schedule()`，不使用第二套命令、定时器或事实队列。公司行动和策略定时器只是不同来源的普通 Event。
+
+## 状态与记录
+
+确认事件使用 `record=True`，先经对应 Reducer 更新 `StateStore`，再写入 `EventJournal` 并通知 `Recorder`。Journal 保存可回放的规范事件；Recorder 只生成结果投影。没有公司行动 Provider 时，基础行情 Provider 仍可独立运行。

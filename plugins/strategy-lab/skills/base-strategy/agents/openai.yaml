@@ -1,4 +1,4 @@
 interface:
   display_name: "Base Strategy"
-  short_description: "Understand core strategy contracts and evaluate executions"
-  default_prompt: "Use $base-strategy to understand the shared strategy models, core lifecycle, and execution-based evaluation."
+  short_description: "使用单队列事件引擎设计和验证回测"
+  default_prompt: "Use $base-strategy to design and verify the single-queue event-driven backtest runtime."
