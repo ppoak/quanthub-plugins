@@ -1,153 +1,157 @@
-"""A-share real-time account state."""
+"""A-share account state updated by confirmed event reducers."""
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
 
 import pandas as pd
 
-from base_strategy.account import BaseAccount
-from .models import AShareExecution, ASharePosition
+from .model import (
+    AShareExecution,
+    AShareOrder,
+    ASharePosition,
+    CashDividend,
+    CashFlow,
+    Snapshot,
+    StockSplit,
+)
 
-_NO_PRICE = object()
 
-
-class AShareAccount(BaseAccount):
-    """Real-time A-share account state owned by the local exchange."""
-
-    _SEQ: dict[str, int] = {}
+class AShareAccount:
+    """Cash and FIFO positions for one deterministic simulation account."""
 
     def __init__(
         self,
         *,
-        account_id: str | None = None,
+        account_id: str,
         init_cash: float = 0.0,
         lot_size: int = 100,
         enforce_t1: bool = True,
     ) -> None:
-        self.account_id = str(account_id or self._auto_id())
+        if not account_id:
+            raise ValueError("account_id is required")
+        if not math.isfinite(float(init_cash)) or float(init_cash) < 0:
+            raise ValueError("init_cash must be finite and non-negative")
+        if int(lot_size) <= 0:
+            raise ValueError("lot_size must be positive")
+        self.account_id = str(account_id)
         self.init_cash = float(init_cash)
         self.cash = float(init_cash)
         self.lot_size = int(lot_size)
         self.enforce_t1 = bool(enforce_t1)
         self.positions: dict[str, ASharePosition] = {}
-        self._market_value = 0.0
-
-    @classmethod
-    def _auto_id(cls) -> str:
-        cls._SEQ[cls.__name__] = cls._SEQ.get(cls.__name__, 0) + 1
-        return f"{cls.__name__}#{cls._SEQ[cls.__name__]}"
 
     @property
     def available_cash(self) -> float:
-        """Current available cash."""
         return self.cash
 
     @property
     def book_value(self) -> float:
-        """Current FIFO book value."""
         return sum(position.book_value for position in self.positions.values())
 
     @property
     def market_value(self) -> float:
-        """Current marked market value."""
-        return self._market_value
+        return sum(position.market_value for position in self.positions.values())
 
     @property
     def net_asset_value(self) -> float:
-        """Current account net asset value."""
         return self.cash + self.market_value
 
     @property
     def realized_pnl(self) -> float:
-        """Current realized PnL."""
         return sum(position.realized_pnl for position in self.positions.values())
 
     @property
     def unrealized_pnl(self) -> float:
-        """Current unrealized PnL."""
         return sum(position.unrealized_pnl for position in self.positions.values())
 
     def position(self, code: str) -> ASharePosition:
-        """Return the mutable position object for one instrument code."""
-        if code not in self.positions:
-            self.positions[code] = ASharePosition(code=code)
-        return self.positions[code]
+        if not code:
+            raise ValueError("code must not be empty")
+        code = str(code)
+        return self.positions.get(code, ASharePosition(code=code))
 
-    def update_price(self, code: str, price: float) -> None:
-        """Update latest mark price for one position."""
-        price = float(price)
-        if not math.isfinite(price):
-            return
-        position = self.position(code)
-        previous_value = position.market_value
-        position.update_price(price)
-        self._market_value += position.market_value - previous_value
-
-    def update_prices(self, prices: Mapping[str, float] | pd.Series) -> None:
-        """Update marks for existing open positions from one bar's prices."""
-        for code, position in self.positions.items():
-            quantity = position.shares_held
-            if quantity == 0:
-                continue
-            price = prices.get(code, _NO_PRICE)
-            if price is _NO_PRICE:
-                continue
-            price = float(price)
-            if not math.isfinite(price):
-                continue
-            previous_value = quantity * position.price
-            position.update_price(price)
-            self._market_value += quantity * position.price - previous_value
-
-    def available_quantity(self, code: str, datetime) -> float:
-        """Return sellable quantity for ``code`` at ``datetime``."""
-        position = self.position(code)
-        return position.available_quantity(datetime, enforce_t1=self.enforce_t1)
-
-    def apply_execution(self, execution: AShareExecution) -> bool:
-        """Apply one exchange-confirmed execution to cash and positions."""
-        if execution.side == AShareExecution.BUY:
-            self.cash += execution.cashflow
-            position = self.position(execution.code)
-            previous_value = position.market_value
-            position.apply_execution(execution)
-            position.update_price(execution.price)
-            self._market_value += position.market_value - previous_value
-            return True
-        if execution.side == AShareExecution.SELL:
-            self.cash += execution.cashflow
-            position = self.position(execution.code)
-            previous_value = position.market_value
-            position.apply_execution(execution)
-            position.update_price(execution.price)
-            self._market_value += position.market_value - previous_value
-            return True
-        if execution.side in {
-            AShareExecution.TRANSFER,
-            AShareExecution.WITHDRAW,
-            AShareExecution.DIVIDEND,
-            AShareExecution.SPLIT,
-        }:
-            self.cash += execution.cashflow
-            return True
-        return False
+    def _ensure_position(self, code: str) -> ASharePosition:
+        if not code:
+            raise ValueError("code must not be empty")
+        code = str(code)
+        return self.positions.setdefault(code, ASharePosition(code=code))
 
     def round_lot_down(self, quantity: float) -> int:
-        """Round quantity down to the account lot size."""
-        parsed = int(quantity)
-        if self.lot_size <= 1:
-            return max(parsed, 0)
-        return max(parsed // self.lot_size * self.lot_size, 0)
+        if not math.isfinite(float(quantity)):
+            return 0
+        quantity = int(float(quantity))
+        return max(quantity // self.lot_size * self.lot_size, 0)
 
-    def __str__(self) -> str:
-        return (
-            f"AShareAccount({self.account_id}, "
-            f"cash={self.cash:,.2f}, "
-            f"market_value={self.market_value:,.2f}, "
-            f"net_asset_value={self.net_asset_value:,.2f})"
+    def available_quantity(self, code: str, timestamp: Any) -> float:
+        position = self.positions.get(str(code))
+        if position is None:
+            return 0.0
+        return position.available_quantity(timestamp, enforce_t1=self.enforce_t1)
+
+    def apply_execution(self, execution: AShareExecution) -> None:
+        if execution.account_id != self.account_id:
+            raise ValueError(f"Execution account does not match: {execution.account_id}")
+        if execution.side == AShareOrder.BUY and execution.cashflow + self.cash < -1e-9:
+            raise ValueError("Execution exceeds available cash")
+        if execution.side == AShareOrder.SELL and self.available_quantity(execution.code, execution.timestamp) < execution.quantity:
+            raise ValueError("Execution exceeds sellable quantity")
+        self.cash += execution.cashflow
+        self._ensure_position(execution.code).apply_execution(execution)
+
+    def update_prices(self, prices: Any) -> None:
+        for code, position in self.positions.items():
+            if position.quantity <= 0:
+                continue
+            value = prices.get(code, None)
+            if value is None:
+                continue
+            value = float(value)
+            if math.isfinite(value) and value > 0:
+                position.update_price(value)
+
+    def apply_dividend(self, action: CashDividend) -> float:
+        position = self.positions.get(action.code)
+        if position is None:
+            return 0.0
+        amount = position.shares_held * action.net_per_share
+        self.cash += amount
+        return amount
+
+    def apply_split(self, action: StockSplit) -> None:
+        position = self.positions.get(action.code)
+        if position is not None:
+            position.apply_split(action.ratio)
+
+    def snapshot(self, timestamp: Any) -> Snapshot:
+        return Snapshot(
+            timestamp=pd.Timestamp(timestamp),
+            cash=self.cash,
+            market_value=self.market_value,
+            net_asset_value=self.net_asset_value,
+            positions=sum(position.shares_held > 0 for position in self.positions.values()),
         )
 
     def __repr__(self) -> str:
-        return self.__str__()
+        return (
+            f"AShareAccount({self.account_id}, cash={self.cash:.2f}, "
+            f"market_value={self.market_value:.2f}, nav={self.net_asset_value:.2f})"
+        )
+
+
+@dataclass(slots=True)
+class AShareState:
+    """Engine-owned state mutated only by A-share reducers."""
+
+    account: AShareAccount
+    orders: dict[str, AShareOrder] = field(default_factory=dict)
+    executions: list[AShareExecution] = field(default_factory=list)
+    snapshots: list[Snapshot] = field(default_factory=list)
+    corporate_actions: list[CashDividend | StockSplit] = field(default_factory=list)
+    cash_flows: list[CashFlow] = field(default_factory=list)
+    valuations: list[pd.Timestamp] = field(default_factory=list)
+
+
+__all__ = ["AShareAccount", "AShareState"]

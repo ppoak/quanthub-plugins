@@ -5,7 +5,7 @@ description: 提供单队列事件驱动回测引擎和可插拔结果记录。
 
 # Base Strategy
 
-本 skill 提供试验阶段的单队列事件驱动回测底层。`0.x` 版本不保留 Account、Client、Exchange、Ledger 兼容契约；所有进入运行时的对象统一为 `Event`。
+本 skill 提供试验阶段的单队列事件驱动回测底层。`0.x` 版本不保留 Account、Client、Exchange、Ledger 兼容契约；所有进入运行时的对象统一为 `Event`。市场规则、账户、撮合和评估由独立的策略后端实现。
 
 ## 安装
 
