@@ -284,8 +284,8 @@ class StockSplit:
     def __post_init__(self) -> None:
         if not self.code:
             raise ValueError("Split code must not be empty")
-        if not isfinite(float(self.ratio)) or float(self.ratio) <= 0:
-            raise ValueError("Stock split ratio must be positive and finite")
+        if not isfinite(float(self.ratio)) or float(self.ratio) <= 1:
+            raise ValueError("Forward stock split ratio must be finite and greater than one")
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,6 +351,7 @@ class Snapshot:
     market_value: float
     net_asset_value: float
     positions: int
+    receivable: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "timestamp", pd.Timestamp(self.timestamp))
@@ -365,6 +366,7 @@ class ASharePosition:
     book_value: float = 0.0
     price: float = 0.0
     realized_pnl: float = 0.0
+    locked: int = 0
     _lots: deque[tuple[float, float]] = field(default_factory=deque, repr=False)
     _buy_quantity_by_date: dict[Any, float] = field(default_factory=dict, repr=False)
 
@@ -381,10 +383,8 @@ class ASharePosition:
         return self.market_value - self.book_value
 
     def available_quantity(self, timestamp: Any, *, enforce_t1: bool = True) -> float:
-        if not enforce_t1:
-            return self.quantity
-        date = pd.Timestamp(timestamp).date()
-        return max(self.quantity - self._buy_quantity_by_date.get(date, 0.0), 0.0)
+        today = self._buy_quantity_by_date.get(pd.Timestamp(timestamp).date(), 0.0) if enforce_t1 else 0.0
+        return max(self.quantity - self.locked - today, 0.0)
 
     def update_price(self, price: float) -> None:
         if isfinite(float(price)) and float(price) > 0:
@@ -424,9 +424,10 @@ class ASharePosition:
             self.book_value = 0.0
         self.price = price
 
-    def apply_split(self, ratio: float) -> None:
+    def apply_split(self, ratio: float, shares: int) -> None:
         ratio = float(ratio)
-        self.quantity *= ratio
+        self.quantity += shares
+        self.locked += shares
         self.price = self.price / ratio if self.price else 0.0
         self._lots = deque((quantity * ratio, price / ratio) for quantity, price in self._lots)
         self._buy_quantity_by_date = {

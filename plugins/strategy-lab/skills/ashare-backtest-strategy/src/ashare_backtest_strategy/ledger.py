@@ -8,13 +8,13 @@ from typing import Any
 import pandas as pd
 
 from .account import AShareAccount
+from .action import Entitlement
 from .model import (
     AShareExecution,
     AShareOrder,
     CashDividend,
     CashFlow,
     Snapshot,
-    StockSplit,
 )
 
 
@@ -26,7 +26,7 @@ class AShareLedger:
         self.orders: list[AShareOrder] = []
         self.executions: list[AShareExecution] = []
         self.snapshots: list[Snapshot] = []
-        self.corporate_actions: list[CashDividend | StockSplit] = []
+        self.corporate_actions: list[Entitlement] = []
         self.cash_flows: list[CashFlow] = []
         self._order_ids: set[str] = set()
         self._execution_ids: set[str] = set()
@@ -45,14 +45,6 @@ class AShareLedger:
     def apply_snapshot(self, snapshot: Snapshot) -> None:
         if not self.snapshots or self.snapshots[-1] != snapshot:
             self.snapshots.append(snapshot)
-
-    def apply_action(self, action: CashDividend | StockSplit) -> None:
-        if not any(
-            (action.action_id and existing.action_id == action.action_id)
-            or (not action.action_id and existing == action)
-            for existing in self.corporate_actions
-        ):
-            self.corporate_actions.append(action)
 
     def apply_cash_flow(self, timestamp: pd.Timestamp, flow: CashFlow) -> None:
         if flow.flow_id not in self._flow_times:
@@ -106,29 +98,40 @@ class AShareLedger:
                 {
                     "timestamp": snapshot.timestamp,
                     "cash": snapshot.cash,
+                    "receivable": snapshot.receivable,
                     "market_value": snapshot.market_value,
                     "net_asset_value": snapshot.net_asset_value,
                     "positions": snapshot.positions,
                 }
                 for snapshot in self.snapshots
             ],
-            columns=["timestamp", "cash", "market_value", "net_asset_value", "positions"],
+            columns=["timestamp", "cash", "receivable", "market_value", "net_asset_value", "positions"],
         )
 
     def actions_frame(self) -> pd.DataFrame:
         rows: list[dict[str, Any]] = []
-        for action in self.corporate_actions:
+        for fact in self.corporate_actions:
+            action = fact.plan.action
             row: dict[str, Any] = {
+                "timestamp": fact.plan.settle_at,
+                "record_at": fact.plan.record_at,
+                "ex_at": fact.plan.ex_at,
                 "code": action.code,
                 "action": type(action).__name__,
-                "action_id": action.action_id,
+                "action_id": action.action_id or fact.plan.key,
+                "eligible": fact.eligible,
+                "amount": fact.amount,
+                "shares": fact.shares,
             }
             if isinstance(action, CashDividend):
                 row.update(cash_per_share=action.cash_per_share, tax_rate=action.tax_rate)
             else:
                 row["ratio"] = action.ratio
             rows.append(row)
-        return pd.DataFrame(rows, columns=["code", "action", "action_id", "cash_per_share", "tax_rate", "ratio"])
+        return pd.DataFrame(rows, columns=[
+            "timestamp", "record_at", "ex_at", "code", "action", "action_id",
+            "eligible", "amount", "shares", "cash_per_share", "tax_rate", "ratio",
+        ])
 
     def export(self, directory: str | Path) -> tuple[Path, ...]:
         directory = Path(directory)

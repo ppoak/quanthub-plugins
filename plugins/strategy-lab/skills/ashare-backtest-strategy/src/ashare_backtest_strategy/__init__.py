@@ -1,6 +1,7 @@
 """Public API for the event-driven A-share backtest package."""
 
 from .account import AShareAccount, AShareState
+from .action import entitlement_event
 from .backtest import AShareBacktest, BacktestResult
 from .client import AShareClient
 from .cost import FixedRateCommission, NoCommission, NoSlippage, VolumeShareSlippage
@@ -60,5 +61,6 @@ __all__ = [
     "VolumeShareSlippage",
     "cash_dividend_event",
     "cash_flow_event",
+    "entitlement_event",
     "stock_split_event",
 ]

@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 from base_strategy import BaseEventSource, Event
 
+from .action import ActionPlan
 from .model import CashDividend, CashFlow, MarketBar, StockSplit
 
 
@@ -18,12 +19,17 @@ def validate_input(event: Event) -> None:
     if event.event_type in {
         "MARKET_BAR", "MATCH_BAR", "STRATEGY_BAR", "CLOSE_BAR", "VALUATION", "SNAPSHOT",
         "ORDER_ACCEPTED", "ORDER_REJECTED", "ORDER_STATUS", "EXECUTION",
+        "ENTITLEMENT", "EX_RIGHT", "ACTION_SETTLED",
     }:
         raise ValueError(f"Event type is reserved: {event.event_type}")
     if event.record != (event.event_type in {"CASH_FLOW", "CASH_DIVIDEND", "STOCK_SPLIT"}):
         raise ValueError(f"Invalid confirmation flag for input: {event.event_type}")
-    if event.record and event.event_id.startswith(("order:", "status:", "execution:", "valuation:", "snapshot:")):
+    if event.record and event.event_id.startswith(("order:", "status:", "execution:", "valuation:", "snapshot:", "action:")):
         raise ValueError(f"Event ID is reserved: {event.event_id}")
+    expected = {"CASH_DIVIDEND": CashDividend, "STOCK_SPLIT": StockSplit,
+                "REGISTER_ACTION": ActionPlan, "CASH_FLOW": CashFlow}.get(event.event_type)
+    if expected is not None and not isinstance(event.payload, expected):
+        raise TypeError(f"Unexpected payload for {event.event_type}")
 
 
 class MarketBarProvider(BaseEventSource):
@@ -126,7 +132,7 @@ def cash_dividend_event(
         action,
         sequence=sequence,
         source_id=source_id,
-        event_id=action.action_id or f"dividend:{action.code}:{pd.Timestamp(timestamp)}",
+        event_id=f"dividend:{action.code}:{action.action_id or pd.Timestamp(timestamp)}",
         record=True,
     )
 
@@ -144,7 +150,7 @@ def stock_split_event(
         action,
         sequence=sequence,
         source_id=source_id,
-        event_id=action.action_id or f"split:{action.code}:{pd.Timestamp(timestamp)}",
+        event_id=f"split:{action.code}:{action.action_id or pd.Timestamp(timestamp)}",
         record=True,
     )
 

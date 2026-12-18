@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 
+from .action import Entitlement
 from .model import (
     AShareExecution,
     AShareOrder,
@@ -15,7 +16,6 @@ from .model import (
     CashDividend,
     CashFlow,
     Snapshot,
-    StockSplit,
 )
 
 
@@ -39,6 +39,7 @@ class AShareAccount:
         self.account_id = str(account_id)
         self.init_cash = float(init_cash)
         self.cash = float(init_cash)
+        self.receivable = 0.0
         self.lot_size = int(lot_size)
         self.enforce_t1 = bool(enforce_t1)
         self.positions: dict[str, ASharePosition] = {}
@@ -76,7 +77,7 @@ class AShareAccount:
 
     @property
     def net_asset_value(self) -> float:
-        return self.cash + self.market_value
+        return self.cash + self.market_value + self.receivable
 
     @property
     def realized_pnl(self) -> float:
@@ -131,18 +132,17 @@ class AShareAccount:
             if math.isfinite(value) and value > 0:
                 position.update_price(value)
 
-    def apply_dividend(self, action: CashDividend) -> float:
+    def accrue_dividend(self, action: CashDividend, eligible: float, amount: float) -> None:
+        if not math.isfinite(self.receivable + amount) or not math.isfinite(self.cash + amount):
+            raise ValueError("Dividend exceeds balance range")
         position = self.positions.get(action.code)
-        if position is None:
-            return 0.0
-        amount = position.shares_held * action.net_per_share
-        self.cash += amount
-        return amount
-
-    def apply_split(self, action: StockSplit) -> None:
-        position = self.positions.get(action.code)
-        if position is not None:
-            position.apply_split(action.ratio)
+        if position is not None and position.quantity and eligible:
+            # Rebase a stale mark until an unadjusted ex-day quote replaces it.
+            price = position.price - action.cash_per_share * eligible / position.quantity
+            if price <= 0:
+                raise ValueError("Dividend requires a positive ex-dividend reference price")
+            position.price = price
+        self.receivable += amount
 
     def snapshot(self, timestamp: Any) -> Snapshot:
         return Snapshot(
@@ -151,6 +151,7 @@ class AShareAccount:
             market_value=self.market_value,
             net_asset_value=self.net_asset_value,
             positions=sum(position.shares_held > 0 for position in self.positions.values()),
+            receivable=self.receivable,
         )
 
     def __repr__(self) -> str:
@@ -168,7 +169,8 @@ class AShareState:
     orders: dict[str, AShareOrder] = field(default_factory=dict)
     executions: list[AShareExecution] = field(default_factory=list)
     snapshots: list[Snapshot] = field(default_factory=list)
-    corporate_actions: list[CashDividend | StockSplit] = field(default_factory=list)
+    entitlements: dict[str, Entitlement] = field(default_factory=dict)
+    corporate_actions: dict[str, Entitlement] = field(default_factory=dict)
     cash_flows: dict[str, CashFlow] = field(default_factory=dict)
     valuations: list[pd.Timestamp] = field(default_factory=list)
 

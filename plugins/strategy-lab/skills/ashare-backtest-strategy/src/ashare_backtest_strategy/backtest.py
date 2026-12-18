@@ -11,11 +11,11 @@ from base_strategy import Event, EventEngine, EventJournal, Recorder
 from base_strategy.provider import time_bound
 
 from .account import AShareAccount, AShareState
+from .action import ActionPlan, ActionReducer, Entitlement, action_event
 from .cost import NoCommission, NoSlippage
 from .exchange import AShareExchange
 from .handler import (
     AShareContext,
-    CashDividendReducer,
     CashFlowReducer,
     ExecutionReducer,
     MarketCycleHandler,
@@ -24,7 +24,6 @@ from .handler import (
     OrderStatusReducer,
     SnapshotHandler,
     SnapshotReducer,
-    StockSplitReducer,
     StrategyBarHandler,
     ValuationReducer,
 )
@@ -44,6 +43,7 @@ class AShareJournal(EventJournal):
     enforce_t1: bool = True
     through: pd.Timestamp | None = None
     order_number: int = 0
+    corporate_actions_enabled: bool = False
     pending: list[Event] = field(default_factory=list)
 
 
@@ -78,6 +78,7 @@ class BacktestResult:
             "turnover": turnover,
             "snapshots": len(self.ledger.snapshots),
             "corporate_actions": len(self.ledger.corporate_actions),
+            "corporate_actions_enabled": self.journal.corporate_actions_enabled,
         }
 
 
@@ -105,8 +106,11 @@ class _JournalProjection(Recorder):
             self.result.ledger.apply_execution(payload)
         elif event.event_type == "SNAPSHOT":
             self.result.ledger.apply_snapshot(payload)
-        elif event.event_type in {"CASH_DIVIDEND", "STOCK_SPLIT"}:
-            self.result.ledger.apply_action(payload)
+        elif event.event_type in {"CASH_DIVIDEND", "STOCK_SPLIT", "ACTION_SETTLED", "ENTITLEMENT"}:
+            self.result.journal.corporate_actions_enabled = True
+            actions = context.state.corporate_actions
+            if len(actions) > len(self.result.ledger.corporate_actions):
+                self.result.ledger.corporate_actions.append(next(reversed(actions.values())))
         elif event.event_type == "CASH_FLOW":
             self.result.ledger.apply_cash_flow(event.timestamp, payload)
 
@@ -126,6 +130,7 @@ class AShareBacktest:
         commission: Any | None = None,
         slippage: Any | None = None,
         external_events: Iterable[Event] = (),
+        corporate_actions: Iterable[Event] | None = None,
     ) -> None:
         self.account = AShareAccount(
             account_id=account_id,
@@ -142,6 +147,8 @@ class AShareBacktest:
         )
         self.bars = bars
         self.external_events = external_events
+        self.corporate_actions = corporate_actions
+        self._plans: dict[str, ActionPlan] = {}
         self._order_number = 0
         self._intents: dict[str, OrderIntent] = {}
         self._history: AShareJournal | None = None
@@ -246,6 +253,9 @@ class AShareBacktest:
         journal = AShareJournal(
             account_id=self.account.account_id, initial_cash=self.account.init_cash,
             lot_size=self.account.lot_size, enforce_t1=self.account.enforce_t1,
+            corporate_actions_enabled=self.corporate_actions is not None or bool(
+                self._history and self._history.corporate_actions_enabled
+            ),
         )
         trace: list[Event] = []
         result = BacktestResult(self.account, AShareLedger(self.account), journal, trace)
@@ -271,8 +281,10 @@ class AShareBacktest:
         engine.add_reducer("EXECUTION", ExecutionReducer())
         engine.add_reducer("VALUATION", ValuationReducer())
         engine.add_reducer("SNAPSHOT", SnapshotReducer())
-        engine.add_reducer("CASH_DIVIDEND", CashDividendReducer())
-        engine.add_reducer("STOCK_SPLIT", StockSplitReducer())
+        engine.subscribe("REGISTER_ACTION", self._register_action)
+        engine.subscribe("ENTITLEMENT", self._schedule_action)
+        for kind in ("CASH_DIVIDEND", "STOCK_SPLIT", "ENTITLEMENT", "EX_RIGHT", "ACTION_SETTLED"):
+            engine.add_reducer(kind, ActionReducer(kind))
         engine.add_reducer("CASH_FLOW", CashFlowReducer())
         if self._history is not None:
             engine.add_source(IterableAshareProvider(self._history.events, source_id="history"))
@@ -283,15 +295,43 @@ class AShareBacktest:
             engine.add_source(market)
         if self.external_events is not None:
             self.add_source(IterableAshareProvider(self.external_events))
+        if self.corporate_actions is not None:
+            self.add_source(IterableAshareProvider(self.corporate_actions, source_id="corporate_action"))
         return engine
 
     def _begin_bar(self, event: Event, context: Any) -> Event:
         self._bar_time = event.timestamp
         return context.create("MATCH_BAR", event.payload, source_id="market")
 
+    def _awaiting_valuation(self, event: Event) -> bool:
+        return self._bar_time == event.timestamp and self.state.valuations[-1:] != [event.timestamp]
+
+    def _register_action(self, event: Event, context: Any) -> Event | None:
+        plan: ActionPlan = event.payload
+        if self._awaiting_valuation(event):
+            return context.create("REGISTER_ACTION", plan, source_id=event.source_id)
+        if plan.record_at != event.timestamp:
+            raise ValueError("Action timestamp must match the record close")
+        prior = self._plans.get(plan.key)
+        if prior is not None:
+            if prior != plan:
+                raise ValueError(f"Conflicting corporate action: {plan.key}")
+            return None
+        self._plans[plan.key] = plan
+        fact = plan.confirm(self.account.position(plan.action.code).quantity)
+        return action_event("ENTITLEMENT", plan.record_at, fact)
+
+    def _schedule_action(self, event: Event, context: Any) -> None:
+        fact: Entitlement = event.payload
+        self._plans[fact.plan.key] = fact.plan
+        if self._history and self._history.through is not None and event.timestamp <= self._history.through:
+            return
+        self._submit(action_event("EX_RIGHT", fact.plan.ex_at, fact))
+        self._submit(action_event("ACTION_SETTLED", fact.plan.settle_at, fact))
+
     def _cancel(self, event: Event, context: Any) -> Event | None:
         # A cancellation at the bar timestamp cannot outrun its pending fills.
-        if self._bar_time == event.timestamp and self.state.valuations[-1:] != [event.timestamp]:
+        if self._awaiting_valuation(event):
             return context.create("CANCEL_INTENT", event.payload, source_id=event.source_id)
         order = self.state.orders.get(event.payload)
         if order is None:

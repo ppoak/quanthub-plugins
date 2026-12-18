@@ -51,8 +51,8 @@ class AShareExchange:
         if (
             position is not None
             and requested.is_integer()
-            and requested <= position.quantity
-            and requested - quantity == position.quantity % self.account.lot_size
+            and requested <= position.quantity - position.locked
+            and requested - quantity == (position.quantity - position.locked) % self.account.lot_size
         ):
             quantity = int(requested)
         if quantity <= 0:

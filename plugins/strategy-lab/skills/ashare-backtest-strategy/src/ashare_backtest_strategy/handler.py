@@ -10,12 +10,10 @@ from base_strategy import BaseEventHandler, BaseEventReducer, Event
 from .model import (
     AShareExecution,
     AShareOrder,
-    CashDividend,
     CashFlow,
     MarketBar,
     OrderFact,
     OrderStatusFact,
-    StockSplit,
     Valuation,
 )
 from .provider import validate_input
@@ -237,38 +235,6 @@ class SnapshotReducer(BaseEventReducer):
         context.state.snapshots.append(event.payload)
 
 
-class CashDividendReducer(BaseEventReducer):
-    def __init__(self) -> None:
-        super().__init__("CASH_DIVIDEND")
-
-    def reduce(self, event: Event, context: Any) -> None:
-        action: CashDividend = event.payload
-        if any(
-            (action.action_id and existing.action_id == action.action_id)
-            or (not action.action_id and existing == action)
-            for existing in context.state.corporate_actions
-        ):
-            return
-        context.state.account.apply_dividend(action)
-        context.state.corporate_actions.append(action)
-
-
-class StockSplitReducer(BaseEventReducer):
-    def __init__(self) -> None:
-        super().__init__("STOCK_SPLIT")
-
-    def reduce(self, event: Event, context: Any) -> None:
-        action: StockSplit = event.payload
-        if any(
-            (action.action_id and existing.action_id == action.action_id)
-            or (not action.action_id and existing == action)
-            for existing in context.state.corporate_actions
-        ):
-            return
-        context.state.account.apply_split(action)
-        context.state.corporate_actions.append(action)
-
-
 class CashFlowReducer(BaseEventReducer):
     def __init__(self) -> None:
         super().__init__("CASH_FLOW")
@@ -288,7 +254,6 @@ class CashFlowReducer(BaseEventReducer):
 
 __all__ = [
     "AShareContext",
-    "CashDividendReducer",
     "CashFlowReducer",
     "ExecutionReducer",
     "MarketCycleHandler",
@@ -297,7 +262,6 @@ __all__ = [
     "OrderStatusReducer",
     "SnapshotHandler",
     "SnapshotReducer",
-    "StockSplitReducer",
     "StrategyBarHandler",
     "ValuationReducer",
 ]

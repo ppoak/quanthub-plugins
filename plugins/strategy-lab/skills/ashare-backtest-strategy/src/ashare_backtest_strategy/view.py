@@ -17,6 +17,7 @@ class PositionView:
     price: float
     book_value: float
     realized_pnl: float
+    locked: int
 
     @property
     def shares_held(self) -> float:
@@ -28,7 +29,7 @@ class PositionView:
 
     @classmethod
     def of(cls, position: ASharePosition) -> PositionView:
-        return cls(position.code, position.quantity, position.price, position.book_value, position.realized_pnl)
+        return cls(position.code, position.quantity, position.price, position.book_value, position.realized_pnl, position.locked)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,10 @@ class AccountView:
     @property
     def cash(self) -> float:
         return self._account.cash
+
+    @property
+    def receivable(self) -> float:
+        return self._account.receivable
 
     @property
     def market_value(self) -> float:
