@@ -1,19 +1,23 @@
-"""Single-queue event-driven runtime for strategy backtests."""
+"""Public API for the single-queue event-driven runtime."""
 
-from .events import (
-    Event,
-    EventContext,
-    EventEngine,
+from .engine import EventContext, EventEngine
+from .events import Event
+from .handlers import (
+    BaseEventHandler,
+    BaseEventReducer,
     EventHandler,
-    EventJournal,
     EventReducer,
-    EventSource,
-    IterableEventSource,
-    Recorder,
-    StateStore,
+    HandlerRegistry,
 )
+from .journal import EventJournal
+from .providers import BaseEventSource, EventSource, IterableEventSource
+from .recorders import Recorder
+from .state import StateStore
 
 __all__ = [
+    "BaseEventHandler",
+    "BaseEventReducer",
+    "BaseEventSource",
     "Event",
     "EventContext",
     "EventEngine",
@@ -21,6 +25,7 @@ __all__ = [
     "EventJournal",
     "EventReducer",
     "EventSource",
+    "HandlerRegistry",
     "IterableEventSource",
     "Recorder",
     "StateStore",

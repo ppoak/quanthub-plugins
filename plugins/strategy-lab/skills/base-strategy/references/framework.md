@@ -1,17 +1,18 @@
 # 单队列事件驱动运行模型
 
-## 组件
+## 模块
 
-| 组件 | 核心职责 |
+| 模块 | 核心职责 |
 |---|---|
-| `EventSource` | 提供行情、公司行动、定时器或用户事件 |
-| `EventEngine` | 维护唯一优先队列并推进虚拟时间 |
-| `EventHandler` | 订阅事件并返回后续事件 |
-| `EventReducer` | 将确认事件应用到状态 |
-| `EventJournal` | 保存确认事件并按 `event_id` 去重 |
-| `Recorder` | 生成净值、成交、信号或报告投影 |
+| `events.py` | 定义唯一队列对象 `Event` |
+| `providers.py` | 定义 `EventSource`、`BaseEventSource` 和可迭代 Provider |
+| `handlers.py` | 定义 Handler / Reducer 协议、基础 Handler / Reducer 和注册表 |
+| `engine.py` | 维护队列、虚拟时钟和运行生命周期 |
+| `journal.py` | 保存确认事件并按 `event_id` 去重 |
+| `state.py` | 保存由 Reducer 更新的当前状态 |
+| `recorders.py` | 生成结果投影 |
 
-所有运行对象统一为 `Event`。事件只包含业务时间、同时间顺序 `sequence`、类型和 payload。策略意图、订单接受、成交、现金分红和持仓调整由不同 `event_type` 表达，而不是由不同队列类型表达。
+所有运行对象统一为 `Event`。事件只包含业务时间、同时间顺序 `sequence`、类型和 payload。策略意图、订单接受、成交、现金分红和持仓调整由不同 `event_type` 表达，而不是由不同队列类型表达。模块按职责拆分，`engine.py` 不拥有业务事件定义。
 
 ## 事件循环
 

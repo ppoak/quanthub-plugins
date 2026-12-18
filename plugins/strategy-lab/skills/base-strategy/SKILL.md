@@ -54,10 +54,6 @@ while engine.queue:
 
 策略意图不是特殊的 Command 队列对象；它是一个普通 Event。成交、现金分红到账和持仓调整等已确认结果也是普通 Event，只需设置 `record=True`，由 Reducer、Journal 和 Recorder 处理。
 
-## 示例
+## 验证
 
-[单队列事件示例](examples/example_event_runtime.py) 展示 Provider、同时间 sequence、动态事件、Reducer、Journal 和 Recorder：
-
-```sh
-uv run --locked python -m unittest discover -s "<path-to-skill>/examples" -p "example_*.py"
-```
+发布包不包含测试脚本。开发验证使用工作树 `.tmp/` 下的临时测试文件，覆盖 Provider、同时间 sequence、动态事件、Reducer、Journal 和 Recorder；临时文件不进入 Git 和 wheel。
