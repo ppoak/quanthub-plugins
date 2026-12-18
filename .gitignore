@@ -4,6 +4,8 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .tmp/
+plugins/strategy-lab/skills/*/build/
+plugins/strategy-lab/skills/*/dist/
 tmp/
 .env
 .env.*
