@@ -1,4 +1,4 @@
-"""A-share order, execution, position, and corporate-action facts."""
+"""A-share domain facts and mutable projections."""
 
 from __future__ import annotations
 
@@ -6,13 +6,14 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from math import isfinite
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 
 
+@dataclass(kw_only=True)
 class AShareOrder:
-    """Mutable order projection created from an immutable strategy intent."""
+    """Mutable order projection created from a confirmed A-share intent."""
 
     BUY = "BUY"
     SELL = "SELL"
@@ -34,46 +35,25 @@ class AShareOrder:
     UNQUALIFIED = "UNQUALIFIED"
 
     TERMINAL = frozenset({FILLED, REJECTED, MARGIN, EXPIRED, CANCELED})
+    ACTIVE = frozenset({ACCEPTED, TRIGGERED, PARTIAL, UNQUALIFIED})
 
-    def __init__(
-        self,
-        *,
-        order_id: str,
-        account_id: str,
-        created_at: pd.Timestamp,
-        side: str,
-        code: str,
-        quantity: float,
-        execution_type: str = MARKET,
-        limit_price: float | None = None,
-        trigger_price: float | None = None,
-        valid_until: pd.Timestamp | None = None,
-        status: str = ACCEPTED,
-        client_id: str = "",
-        source: str = "",
-        meta: dict[str, Any] | None = None,
-        reason: str = "",
-    ) -> None:
-        self.order_id = str(order_id)
-        self.account_id = str(account_id)
-        self.created_at = pd.Timestamp(created_at)
-        self.side = str(side)
-        self.code = str(code)
-        self.quantity = float(quantity)
-        self.execution_type = str(execution_type)
-        self.limit_price = limit_price
-        self.trigger_price = trigger_price
-        self.valid_until = None if valid_until is None else pd.Timestamp(valid_until)
-        self.status = str(status)
-        self.client_id = str(client_id)
-        self.source = str(source)
-        self.meta = dict(meta or {})
-        self.reason = str(reason)
-        self.triggered = False
-        self.filled = 0.0
-        self.amount = 0.0
-        self.commission = 0.0
-        self.executions: list[str] = []
+    order_id: str
+    account_id: str
+    created_at: pd.Timestamp
+    side: str
+    code: str
+    quantity: float
+    execution_type: str = MARKET
+    limit_price: float | None = None
+    trigger_price: float | None = None
+    valid_until: pd.Timestamp | None = None
+    status: str = ACCEPTED
+    reason: str = ""
+    triggered: bool = False
+    filled: float = 0.0
+    amount: float = 0.0
+    commission: float = 0.0
+    executions: list[str] = field(default_factory=list)
 
     @property
     def remaining(self) -> float:
@@ -82,10 +62,6 @@ class AShareOrder:
     @property
     def executed_price(self) -> float:
         return self.amount / self.filled if self.filled else 0.0
-
-    @property
-    def comm(self) -> float:
-        return self.commission
 
     def validate_execution(self, execution: AShareExecution) -> None:
         if (execution.order_id, execution.account_id, execution.code, execution.side) != (
@@ -96,11 +72,10 @@ class AShareOrder:
             raise ValueError(f"Order is not eligible for execution: {self.order_id}")
         if self.valid_until is not None and execution.timestamp > self.valid_until:
             raise ValueError(f"Execution after order deadline: {self.order_id}")
-        if self.execution_type in {self.LIMIT, self.STOPLIMIT, self.TARGETLIMIT} and self.limit_price is not None and (
-            (self.side == self.BUY and execution.price > self.limit_price)
-            or (self.side == self.SELL and execution.price < self.limit_price)
-        ):
-            raise ValueError(f"Execution violates limit price: {self.order_id}")
+        if self.execution_type in {self.LIMIT, self.STOPLIMIT, self.TARGETLIMIT} and self.limit_price is not None:
+            violates = execution.price > self.limit_price if self.side == self.BUY else execution.price < self.limit_price
+            if violates:
+                raise ValueError(f"Execution violates limit price: {self.order_id}")
         if execution.quantity > self.remaining:
             raise ValueError(f"Execution quantity exceeds order remaining: {self.order_id}")
 
@@ -109,23 +84,16 @@ class AShareOrder:
         self.filled += execution.quantity
         self.amount += execution.price * execution.quantity
         self.commission += execution.commission
-        self.status = self.FILLED if self.remaining <= 1e-9 else self.PARTIAL
 
     def apply_status(self, status: str, *, reason: str = "", triggered: bool = False) -> None:
         self.status = str(status)
         self.reason = str(reason)
         self.triggered = self.triggered or bool(triggered)
 
-    def __repr__(self) -> str:
-        return (
-            f"AShareOrder({self.order_id}, {self.side} {self.code} "
-            f"{self.filled:g}/{self.quantity:g}, {self.status})"
-        )
-
 
 @dataclass(frozen=True, slots=True)
 class OrderIntent:
-    """Strategy intent; it is not a transaction or a fill."""
+    """A strategy order request, never a fill."""
 
     order_id: str
     account_id: str
@@ -137,57 +105,36 @@ class OrderIntent:
     limit_price: float | None = None
     trigger_price: float | None = None
     valid_until: pd.Timestamp | None = None
-    client_id: str = ""
-    source: str = "strategy"
-    meta: tuple[tuple[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if self.side not in {AShareOrder.BUY, AShareOrder.SELL}:
             raise ValueError(f"Unsupported order side: {self.side}")
-        if not self.code or not self.account_id or not self.order_id:
-            raise ValueError("Order code, account_id and order_id are required")
+        if not self.order_id or not self.account_id or not self.code:
+            raise ValueError("Order identity and code are required")
         if not isfinite(float(self.quantity)) or float(self.quantity) <= 0:
             raise ValueError("Order quantity must be positive and finite")
         if self.execution_type not in {
-            AShareOrder.MARKET,
-            AShareOrder.LIMIT,
-            AShareOrder.STOP,
-            AShareOrder.STOPLIMIT,
-            AShareOrder.TARGET,
-            AShareOrder.TARGETLIMIT,
+            AShareOrder.MARKET, AShareOrder.LIMIT, AShareOrder.STOP,
+            AShareOrder.STOPLIMIT, AShareOrder.TARGET, AShareOrder.TARGETLIMIT,
         }:
             raise ValueError(f"Unsupported order type: {self.execution_type}")
-        object.__setattr__(self, "timestamp", pd.Timestamp(self.timestamp))
-        if self.valid_until is not None:
-            object.__setattr__(self, "valid_until", pd.Timestamp(self.valid_until))
-        if pd.isna(self.timestamp) or (self.valid_until is not None and pd.isna(self.valid_until)):
+        timestamp = pd.Timestamp(self.timestamp)
+        valid_until = None if self.valid_until is None else pd.Timestamp(self.valid_until)
+        if pd.isna(timestamp) or (valid_until is not None and pd.isna(valid_until)):
             raise ValueError("Order times must not be NaT")
+        object.__setattr__(self, "timestamp", timestamp)
+        object.__setattr__(self, "valid_until", valid_until)
         for price in (self.limit_price, self.trigger_price):
-            if price is not None and (not isfinite(price) or price <= 0):
+            if price is not None and (not isfinite(float(price)) or float(price) <= 0):
                 raise ValueError("Order prices must be positive and finite")
-        if self.execution_type in {
-            AShareOrder.LIMIT,
-            AShareOrder.STOPLIMIT,
-            AShareOrder.TARGETLIMIT,
-        } and self.limit_price is None:
+        if self.execution_type in {AShareOrder.LIMIT, AShareOrder.STOPLIMIT, AShareOrder.TARGETLIMIT} and self.limit_price is None:
             raise ValueError("Limit orders require limit_price")
-        if self.execution_type in {
-            AShareOrder.STOP,
-            AShareOrder.STOPLIMIT,
-            AShareOrder.TARGET,
-            AShareOrder.TARGETLIMIT,
-        } and self.trigger_price is None:
+        if self.execution_type in {AShareOrder.STOP, AShareOrder.STOPLIMIT, AShareOrder.TARGET, AShareOrder.TARGETLIMIT} and self.trigger_price is None:
             raise ValueError("Conditional orders require trigger_price")
-
-    @property
-    def metadata(self) -> dict[str, Any]:
-        return dict(self.meta)
 
 
 @dataclass(frozen=True, slots=True)
 class OrderFact:
-    """Confirmed acceptance or rejection of one order intent."""
-
     intent: OrderIntent
     quantity: float
     status: str
@@ -196,8 +143,6 @@ class OrderFact:
 
 @dataclass(frozen=True, slots=True)
 class OrderStatusFact:
-    """Confirmed status change for an accepted order."""
-
     order_id: str
     timestamp: pd.Timestamp
     status: str
@@ -210,8 +155,6 @@ class OrderStatusFact:
 
 @dataclass(frozen=True, slots=True)
 class AShareExecution:
-    """Confirmed trade execution fact."""
-
     execution_id: str
     order_id: str
     account_id: str
@@ -221,86 +164,65 @@ class AShareExecution:
     quantity: float
     price: float
     commission: float
-    source: str = "exchange"
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "timestamp", pd.Timestamp(self.timestamp))
+        timestamp = pd.Timestamp(self.timestamp)
+        object.__setattr__(self, "timestamp", timestamp)
         if self.side not in {AShareOrder.BUY, AShareOrder.SELL}:
             raise ValueError(f"Execution side must be BUY or SELL: {self.side}")
-        if not all((self.execution_id, self.order_id, self.account_id, self.code)) or pd.isna(self.timestamp):
+        if not all((self.execution_id, self.order_id, self.account_id, self.code)) or pd.isna(timestamp):
             raise ValueError("Execution identity and timestamp are required")
         if self.quantity <= 0 or not float(self.quantity).is_integer():
             raise ValueError("Execution quantity must be a positive whole number of shares")
-        if not isfinite(self.price) or self.price <= 0 or not isfinite(self.commission) or self.commission < 0:
+        if not isfinite(float(self.price)) or self.price <= 0 or not isfinite(float(self.commission)) or self.commission < 0:
             raise ValueError("Invalid execution price or commission")
-        if not isfinite(self.cashflow):
-            raise ValueError("Non-finite execution cash flow")
-
-    @property
-    def datetime(self) -> pd.Timestamp:
-        return self.timestamp
-
-    @property
-    def comm(self) -> float:
-        return self.commission
 
     @property
     def cashflow(self) -> float:
-        gross = self.quantity * self.price
-        return -gross - self.commission if self.side == AShareOrder.BUY else gross - self.commission
+        gross = float(self.quantity) * float(self.price)
+        return -gross - float(self.commission) if self.side == AShareOrder.BUY else gross - float(self.commission)
 
 
 @dataclass(frozen=True, slots=True)
 class CashDividend:
-    """Cash dividend policy; tax must be stated explicitly."""
-
     code: str
     cash_per_share: float
     tax_rate: float | None
     action_id: str = ""
 
     def __post_init__(self) -> None:
-        if not self.code:
-            raise ValueError("Dividend code must not be empty")
-        if self.tax_rate is None or not 0 <= float(self.tax_rate) <= 1:
-            raise ValueError("Cash dividend tax_rate must be explicitly set in [0, 1]")
-        if not isfinite(float(self.cash_per_share)) or float(self.cash_per_share) < 0:
+        if not self.code or self.tax_rate is None or not 0 <= float(self.tax_rate) <= 1:
+            raise ValueError("Dividend code and explicit tax_rate in [0, 1] are required")
+        if not isfinite(float(self.cash_per_share)) or self.cash_per_share < 0:
             raise ValueError("Cash dividend amount must be finite and non-negative")
 
     @property
     def net_per_share(self) -> float:
-        assert self.tax_rate is not None
-        return float(self.cash_per_share) * (1.0 - self.tax_rate)
+        if self.tax_rate is None:
+            raise ValueError("Dividend tax_rate is required")
+        return float(self.cash_per_share) * (1.0 - float(self.tax_rate))
 
 
 @dataclass(frozen=True, slots=True)
 class StockSplit:
-    """Stock split, bonus, or transfer ratio applied without trade turnover."""
-
     code: str
     ratio: float
     action_id: str = ""
 
     def __post_init__(self) -> None:
-        if not self.code:
-            raise ValueError("Split code must not be empty")
-        if not isfinite(float(self.ratio)) or float(self.ratio) <= 1:
+        if not self.code or not isfinite(float(self.ratio)) or float(self.ratio) <= 1:
             raise ValueError("Forward stock split ratio must be finite and greater than one")
 
 
 @dataclass(frozen=True, slots=True)
 class CashFlow:
-    """Confirmed external cash movement; it is not a trade."""
-
     account_id: str
     amount: float
     flow_id: str
 
     def __post_init__(self) -> None:
-        if not self.account_id or not self.flow_id:
-            raise ValueError("Cash flow account_id and flow_id are required")
-        if not isfinite(float(self.amount)):
-            raise ValueError("Cash flow amount must be finite")
+        if not self.account_id or not self.flow_id or not isfinite(float(self.amount)):
+            raise ValueError("Cash flow identity and finite amount are required")
 
 
 @dataclass(frozen=True, slots=True)
@@ -321,27 +243,14 @@ class Valuation:
         object.__setattr__(self, "timestamp", pd.Timestamp(self.timestamp))
 
     @classmethod
-    def from_frame(
-        cls,
-        timestamp: pd.Timestamp,
-        bar: Any,
-        *,
-        codes: Iterable[str] | None = None,
-    ) -> Valuation:
+    def from_frame(cls, timestamp: pd.Timestamp, bar: Any, codes: Iterable[str]) -> Valuation:
         values: list[tuple[str, float]] = []
-        close = bar["close"]
-        selected = close.index if codes is None else sorted(codes)
-        for code in selected:
+        close = bar["close"] if "close" in bar.columns else pd.Series(dtype=float)
+        for code in sorted(set(codes)):
             value = close.get(code)
-            if value is None or pd.isna(value):
-                continue
-            price = float(value)
-            if isfinite(price) and price > 0:
-                values.append((str(code), price))
-        return cls(timestamp, tuple(values))
-
-    def as_mapping(self) -> dict[str, float]:
-        return dict(self.prices)
+            if value is not None and not pd.isna(value) and isfinite(float(value)) and float(value) > 0:
+                values.append((str(code), float(value)))
+        return cls(cast(pd.Timestamp, pd.Timestamp(timestamp)), tuple(values))
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,8 +268,6 @@ class Snapshot:
 
 @dataclass(slots=True)
 class ASharePosition:
-    """FIFO position state with materialized T+1 availability."""
-
     code: str
     quantity: float = 0.0
     book_value: float = 0.0
@@ -368,22 +275,15 @@ class ASharePosition:
     realized_pnl: float = 0.0
     locked: int = 0
     _lots: deque[tuple[float, float]] = field(default_factory=deque, repr=False)
-    _buy_quantity_by_date: dict[Any, float] = field(default_factory=dict, repr=False)
-
-    @property
-    def shares_held(self) -> float:
-        return self.quantity
+    _buy_date: Any = field(default=None, repr=False)
+    _bought_today: float = field(default=0.0, repr=False)
 
     @property
     def market_value(self) -> float:
         return self.quantity * self.price
 
-    @property
-    def unrealized_pnl(self) -> float:
-        return self.market_value - self.book_value
-
     def available_quantity(self, timestamp: Any, *, enforce_t1: bool = True) -> float:
-        today = self._buy_quantity_by_date.get(pd.Timestamp(timestamp).date(), 0.0) if enforce_t1 else 0.0
+        today = self._bought_today if enforce_t1 and self._buy_date == pd.Timestamp(timestamp).date() else 0.0
         return max(self.quantity - self.locked - today, 0.0)
 
     def update_price(self, price: float) -> None:
@@ -391,18 +291,17 @@ class ASharePosition:
             self.price = float(price)
 
     def apply_execution(self, execution: AShareExecution) -> None:
-        quantity = float(execution.quantity)
-        price = float(execution.price)
+        quantity, price = float(execution.quantity), float(execution.price)
         if execution.side == AShareOrder.BUY:
             self.quantity += quantity
             self.book_value += quantity * price
             self._lots.append((quantity, price))
-            date = execution.timestamp.date()
-            self._buy_quantity_by_date[date] = self._buy_quantity_by_date.get(date, 0.0) + quantity
+            if self._buy_date != execution.timestamp.date():
+                self._buy_date = execution.timestamp.date()
+                self._bought_today = 0.0
+            self._bought_today += quantity
             self.price = price
             return
-        if execution.side != AShareOrder.SELL:
-            raise ValueError(f"Unsupported position execution side: {execution.side}")
         if quantity > self.quantity + 1e-9:
             raise ValueError(f"Cannot sell more than held for {self.code}")
         remaining = quantity
@@ -425,27 +324,25 @@ class ASharePosition:
         self.price = price
 
     def apply_split(self, ratio: float, shares: int) -> None:
-        ratio = float(ratio)
         self.quantity += shares
         self.locked += shares
         self.price = self.price / ratio if self.price else 0.0
         self._lots = deque((quantity * ratio, price / ratio) for quantity, price in self._lots)
-        self._buy_quantity_by_date = {
-            date: quantity * ratio for date, quantity in self._buy_quantity_by_date.items()
-        }
+        self._bought_today *= ratio
+
+
+@dataclass(frozen=True, slots=True)
+class AShareStateSnapshot:
+    """Serializable state checkpoint for deterministic continuation."""
+
+    timestamp: pd.Timestamp
+    cash: float
+    receivable: float
+    positions: tuple[tuple[str, float, float, float, float, int], ...]
 
 
 __all__ = [
-    "AShareExecution",
-    "AShareOrder",
-    "ASharePosition",
-    "CashDividend",
-    "CashFlow",
-    "MarketBar",
-    "OrderFact",
-    "OrderIntent",
-    "OrderStatusFact",
-    "Snapshot",
-    "StockSplit",
-    "Valuation",
+    "AShareExecution", "AShareOrder", "ASharePosition", "CashDividend", "CashFlow",
+    "MarketBar", "OrderFact", "OrderIntent", "OrderStatusFact", "Snapshot",
+    "StockSplit", "Valuation", "AShareStateSnapshot",
 ]

@@ -1,59 +1,49 @@
 ---
 name: ashare-backtest-strategy
-description: Build and validate deterministic local A-share backtests using next-bar matching, T+1, board lots, commission, slippage, and ledger-based evaluation.
+description: Build and validate deterministic local A-share backtests using next-bar matching, T+1, board lots, commission, slippage, and reducer-based state.
 ---
 
-# A-share Backtest Strategy
+# A 股事件运行模型
 
-复用项目已有的 Python 3.12+ 环境，按下文安装缺少的依赖。`<path-to-skill>` 为本 Skill 的安装目录。
+`ashare-backtest-strategy` 只提供 A 股领域规则，并直接注册到 `base_strategy.EventEngine`。它不再提供 `AShareBacktest`、`AShareAccount`、`AShareClient`、`AShareExchange` 或 `AShareLedger` 兼容入口。
 
-## 安装
+本 skill 依赖 `base-strategy>=0.2.1`；两个 Python 包的版本独立管理。
 
-先检查项目已有的 Python 包。缺少或需更新时，从 [Releases](https://github.com/ppoak/quanthub-plugins/releases) 选择 `ashare-backtest-strategy@版本号`，并按其说明选择兼容的 `base-strategy` 版本，在已有 uv 项目目录一起安装：
+## 运行方式
 
-```sh
-uv add "base-strategy @ https://github.com/ppoak/quanthub-plugins/releases/download/base-strategy@<base-strategy-version>/base_strategy-<base-strategy-version>-py3-none-any.whl" "ashare-backtest-strategy @ https://github.com/ppoak/quanthub-plugins/releases/download/ashare-backtest-strategy@<ashare-backtest-strategy-version>/ashare_backtest_strategy-<ashare-backtest-strategy-version>-py3-none-any.whl"
-```
-
-将命令中的版本占位符替换为实际发布版本，不带 `v`；文件名以 Release 附件为准。两个包的版本分别选择，无需相同。仅使用 Python 包无需安装插件。保留项目的 `pyproject.toml` 和 `uv.lock`，其他环境运行 `uv sync --locked`。复用已有环境和配置。
-
-本版需要 [Base Strategy](../base-strategy/SKILL.md#安装) `>=0.2.0` 和 `pandas>=2.2.0`。只运行本地模拟，不接入交易账户。
-
-## 运行策略
-
-运行[完整示例](examples/example_strategy_loop.py)，查看订单数、模拟成交数、期末现金和净值：
-
-```sh
-uv run --locked python "<path-to-skill>/examples/example_strategy_loop.py"
-```
-
-接入自己的行情时，按交易时间递增提供 `(timestamp, bar)`。每个 `bar` 是以证券代码为唯一索引的 DataFrame，包含 `open`、`high`、`low`、`close` 和 `volume`。下面用首个交易日产生一次信号，`bars` 可为生成器。费率仅为示例参数。
+调用方创建通用引擎和 A 股状态，再注册领域组件：
 
 ```python
-from ashare_backtest_strategy import AShareBacktest, AShareOrder, FixedRateCommission
+from base_strategy import EventEngine
+from ashare_backtest_strategy import AShareState, register_ashare
 
-class Strategy:
-    submitted = False
-
-    def on_bar(self, bar, context):
-        if not self.submitted:
-            self.submitted = True
-            return context.order("000001.SZ", AShareOrder.BUY, 100)
-
-result = AShareBacktest(
-    bars,
-    strategy=Strategy(),
-    initial_cash=1_000_000,
-    commission=FixedRateCommission(rate=0.0003, min_commission=5.0, stamp_duty=0.001),
-).run()
-executions = result.ledger.executions
-metrics = result.evaluate()
+engine = EventEngine(state=AShareState(initial_cash=1_000_000))
+recorder = register_ashare(
+    engine,
+    bars=bars,
+    strategy=strategy,
+    external_events=external_events,
+)
+engine.run()
 ```
 
-先撮合此前的挂单，再按当前收盘价估值，最后调用策略。策略只使用此时可见的数据，通过 `context.state.account` 读取账户。返回的 `context.order()` 是下单意图，市价单最早在下一根可交易 bar 的开盘价基础上撮合。实际成交以 `result.ledger.executions` 为准。
+`register_ashare()` 只装配 Provider、A 股 Handler、Reducer、规则服务和 Recorder；运行、回放、Journal 及 StateStore 仍由 `base_strategy` 负责。`engine.state` 必须是 `AShareState`。订单、成交、估值、公司行动和资金流的业务状态只能由 A 股 Reducer 写入，Provider、Handler 和 Recorder 不直接改写业务状态。执行记录从 `recorder.executions` 读取，不从 `engine.state` 读取。
 
-## 核对结果
+## A 股领域职责
 
-- 先跑短区间，用 `order_id` 对照订单与成交，按成交额和费用复算现金，核对每日持仓市值、应收股息和净值。`result.ledger.export("output")` 导出五张 CSV 表。
-- 用 `AShareBacktest.replay(result.journal, initial_cash=1_000_000)` 重建账户。需要接着运行时，使用 `restore()` 并提供后续行情和策略。
-- 使用未复权价格研究分红、送股或转增时，通过 `corporate_actions` 提供登记、除权除息和到账或上市时点。具体的[交易约束、事件输入、公司行动和续跑方法](references/backtest.md)见回测参考。
+- `MarketBarProvider` 将按时间递增的 `(timestamp, DataFrame)` 转成行情事件。
+- 通用 `base_strategy.IterableEventSource` 提供可选的策略定时事件。
+- `AShareConstraints` 计算下一根 bar 的撮合事实，执行 100 股整手、零股卖出、T+1、停牌、有效期、价格触发、成交量、现金、手续费和滑点规则。
+- A 股 Handler 负责从行情和策略意图生成后续事件，并检查策略/外部输入不能伪造内部确认事件。
+- A 股 Reducer 是 `AShareState` 的唯一业务写入口。订单、成交、估值、现金流和公司行动均通过 `record=True` 的确认事件写入状态。
+- `AShareRecorder` 只观察事件并生成订单、成交、快照、公司行动和现金流投影，不修改状态。公司行动登记 Handler 由引擎作为 Recorder 调用，只维护待登记计划，不写入交易状态。
+
+## 事件时序
+
+行情事件使用 sequence `0`。同一行情时间内，依次处理已有订单撮合、成交/订单状态、估值、策略事件及其新订单；新订单不会在提交当根 bar 成交。时间戳结束时，注册的权益事件先生成确认事件，最后生成快照。
+
+策略只能读取 `AShareContext.state` 的只读视图，并返回 `Event`、事件迭代对象或 `None`。订单意图不是成交事实；成交必须由撮合 Handler 产生并由 Reducer 写入状态。
+
+## 验证边界
+
+使用工作树 `.tmp/` 中的临时测试验证 Provider、sequence、T+1、整手、停牌、成交量、Reducer/Journal/Recorder 交互。临时测试和运行产物不进入发布包。发布前从干净隔离目录构建 wheel，核对包内没有旧的 Account、Client、Exchange、Ledger 或 `backtest.py` 模块。

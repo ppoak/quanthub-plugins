@@ -1,6 +1,6 @@
 [project]
 name = "base-strategy"
-version = "0.2.0"
+version = "0.2.1"
 description = "Single-queue event-driven strategy backtest runtime."
 requires-python = ">=3.12"
 dependencies = ["pandas>=2.2.0"]

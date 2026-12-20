@@ -1,17 +1,14 @@
-"""Public API for the event-driven A-share backtest package."""
+"""A-share domain specialization for the base-strategy event runtime."""
 
-from .account import AShareAccount, AShareState
-from .action import entitlement_event
-from .backtest import AShareBacktest, BacktestResult
-from .client import AShareClient
+from .action import ActionPlan, Entitlement, action_event, entitlement_event
+from .constraint import AShareConstraints
 from .cost import FixedRateCommission, NoCommission, NoSlippage, VolumeShareSlippage
-from .exchange import AShareExchange
-from .handler import AShareContext
-from .ledger import AShareLedger
+from .handler import AShareContext, SnapshotFinalizer
 from .model import (
     AShareExecution,
     AShareOrder,
     ASharePosition,
+    AShareStateSnapshot,
     CashDividend,
     CashFlow,
     MarketBar,
@@ -23,44 +20,69 @@ from .model import (
     Valuation,
 )
 from .provider import (
-    IterableAshareProvider,
+    AShareInput,
     MarketBarProvider,
-    TimerProvider,
     cash_dividend_event,
     cash_flow_event,
     stock_split_event,
+    validate_input,
 )
+from .recorder import AShareRecorder
+from .reducer import (
+    ActionReducer,
+    CashFlowReducer,
+    ExecutionReducer,
+    OrderFactReducer,
+    OrderStatusReducer,
+    SnapshotReducer,
+    ValuationReducer,
+)
+from .runtime import register_ashare, subscribe_ashare
+from .state import AShareState
+from .view import OrderView, PositionView, StateView
 
 __all__ = [
-    "AShareAccount",
-    "AShareBacktest",
-    "AShareClient",
+    "AShareConstraints",
     "AShareContext",
-    "AShareExchange",
     "AShareExecution",
-    "AShareLedger",
+    "AShareInput",
     "AShareOrder",
     "ASharePosition",
+    "AShareRecorder",
     "AShareState",
-    "BacktestResult",
+    "ActionPlan",
+    "ActionReducer",
     "CashDividend",
     "CashFlow",
+    "CashFlowReducer",
+    "Entitlement",
+    "ExecutionReducer",
     "FixedRateCommission",
-    "IterableAshareProvider",
     "MarketBar",
     "MarketBarProvider",
     "NoCommission",
     "NoSlippage",
     "OrderFact",
+    "OrderFactReducer",
     "OrderIntent",
     "OrderStatusFact",
+    "OrderStatusReducer",
+    "OrderView",
+    "PositionView",
     "Snapshot",
+    "SnapshotFinalizer",
+    "SnapshotReducer",
+    "StateView",
     "StockSplit",
-    "TimerProvider",
     "Valuation",
+    "ValuationReducer",
     "VolumeShareSlippage",
+    "action_event",
     "cash_dividend_event",
     "cash_flow_event",
     "entitlement_event",
+    "register_ashare",
     "stock_split_event",
+    "subscribe_ashare",
+    "validate_input",
 ]

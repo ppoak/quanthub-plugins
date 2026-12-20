@@ -30,9 +30,9 @@ def time_bound(value: Any) -> pd.Timestamp | None:
     if value is None:
         return None
     timestamp = pd.Timestamp(value)
-    if not isinstance(timestamp, pd.Timestamp):
+    if pd.isna(timestamp):
         raise ValueError("Time bounds must not be NaT")
-    return timestamp
+    return cast(pd.Timestamp, timestamp)
 
 
 def windowed_events(

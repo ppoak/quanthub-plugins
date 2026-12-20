@@ -8,7 +8,7 @@
 | `provider.py` | 定义 `EventSource`、`BaseEventSource` 和可迭代 Provider |
 | `handler.py` | 定义 Handler / Reducer 协议、基础 Handler / Reducer 和注册表 |
 | `engine.py` | 维护队列、虚拟时钟和运行生命周期 |
-| `journal.py` | 保存确认事件并按 `event_id` 去重 |
+| `journal.py` | 保存确认事件并按 `event_id` 去重、检查事实冲突 |
 | `state.py` | 保存由 Reducer 更新的当前状态 |
 | `recorder.py` | 生成结果投影 |
 
@@ -26,7 +26,7 @@ EventSource → EventQueue(timestamp, sequence) → EventHandler → Event
 
 1. 启动时从每个非空来源取一条窗口内事件作为游标。比较各游标和队首的时间戳，推进到最早时刻。
 2. 只补读命中该时刻的来源，读齐该时刻的全部输入，保留各源下一时刻的第一条。先保留所有显式序号，再给省略序号的输入续号。
-3. 从唯一的事件堆按 `(timestamp, sequence)` 逐条派发，Handler 返回的 Event 经 `schedule()` 进入同一个堆。同一时刻处理完毕即删除对应的序号索引。队列为空但仍有源时继续推进。
+3. 从唯一的事件堆按 `(timestamp, sequence)` 逐条派发，Handler 返回的 Event 经 `schedule()` 进入同一个堆；每个时间戳排空后执行领域 finalizer，再排空 finalizer 产生的事件。同一时刻处理完毕即删除对应的序号索引。队列为空但仍有源时继续推进。
 
 ## Provider 与动态事件
 

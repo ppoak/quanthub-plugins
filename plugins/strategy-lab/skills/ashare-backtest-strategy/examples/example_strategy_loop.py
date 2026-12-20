@@ -1,9 +1,10 @@
-"""Run a small strategy through the event-driven A-share backend."""
+"""Run a small A-share strategy through the base event engine."""
 
 from __future__ import annotations
 
 import pandas as pd
-from ashare_backtest_strategy import AShareBacktest, AShareOrder, FixedRateCommission
+from base_strategy import EventEngine
+from ashare_backtest_strategy import AShareOrder, AShareState, FixedRateCommission, register_ashare
 
 
 def run_example() -> dict[str, float | int]:
@@ -23,7 +24,7 @@ def run_example() -> dict[str, float | int]:
                 index=pd.Index(["000001.SZ"], dtype="string", name="code"),
             ),
         )
-        for date, close in zip(dates, closes)
+        for date, close in zip(dates, closes, strict=True)
     ]
 
     class Strategy:
@@ -31,17 +32,19 @@ def run_example() -> dict[str, float | int]:
             if context.now == dates[0]:
                 return context.order("000001.SZ", AShareOrder.BUY, 100)
 
-    result = AShareBacktest(
-        bars,
+    engine = EventEngine(state=AShareState(account_id="backtest", initial_cash=1_000_000))
+    recorder = register_ashare(
+        engine,
+        bars=bars,
         strategy=Strategy(),
-        initial_cash=1_000_000,
         commission=FixedRateCommission(rate=0.0003, min_commission=5.0, stamp_duty=0.001),
-    ).run()
+    )
+    engine.run()
     return {
-        "orders": len(result.ledger.orders),
-        "executions": len(result.ledger.executions),
-        "final_cash": result.final_cash,
-        "final_nav": result.final_nav,
+        "orders": len(recorder.orders),
+        "executions": len(recorder.executions),
+        "final_cash": engine.state.cash,
+        "final_nav": engine.state.net_asset_value,
     }
 
 

@@ -1,4 +1,4 @@
-"""A-share event providers and event constructors."""
+"""A-share event providers and external-input validation."""
 
 from __future__ import annotations
 
@@ -6,35 +6,57 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 import pandas as pd
-from base_strategy import BaseEventSource, Event
+from base_strategy import BaseEventSource, Event, EventSource
+from base_strategy.provider import windowed_events
 
 from .action import ActionPlan
 from .model import CashDividend, CashFlow, MarketBar, StockSplit
 
+_RESERVED = {
+    "MARKET_BAR", "MATCH_BAR", "STRATEGY_BAR", "CLOSE_BAR", "VALUATION", "SNAPSHOT", "EXECUTION",
+    "ORDER_ACCEPTED", "ORDER_REJECTED", "ORDER_STATUS",
+    "ENTITLEMENT", "EX_RIGHT", "ACTION_SETTLED",
+}
+_RECORDABLE = {
+    "REGISTER_ACTION": ActionPlan,
+    "CASH_FLOW": CashFlow,
+    "CASH_DIVIDEND": CashDividend,
+    "STOCK_SPLIT": StockSplit,
+}
 
-def validate_input(event: Event) -> None:
-    """Keep market sequencing and exchange confirmations private to the backend."""
+
+def validate_input(event: Event, *, strategy: bool = False) -> None:
     if not isinstance(event, Event):
-        raise TypeError("A-share event providers must yield Event values")
-    if event.event_type in {
-        "MARKET_BAR", "MATCH_BAR", "STRATEGY_BAR", "CLOSE_BAR", "VALUATION", "SNAPSHOT",
-        "ORDER_ACCEPTED", "ORDER_REJECTED", "ORDER_STATUS", "EXECUTION",
-        "ENTITLEMENT", "EX_RIGHT", "ACTION_SETTLED",
-    }:
+        raise TypeError("A-share callbacks and providers must yield Event values")
+    intent = event.event_type in {"ORDER_INTENT", "CANCEL_INTENT"}
+    if event.event_type in _RESERVED or (intent and not strategy) or (event.event_type == "REGISTER_ACTION" and strategy):
         raise ValueError(f"Event type is reserved: {event.event_type}")
-    if event.record != (event.event_type in {"CASH_FLOW", "CASH_DIVIDEND", "STOCK_SPLIT"}):
+    if strategy and event.record:
+        raise ValueError("Strategy callbacks cannot emit recorded facts")
+    if event.record != (event.event_type in _RECORDABLE):
         raise ValueError(f"Invalid confirmation flag for input: {event.event_type}")
-    if event.record and event.event_id.startswith(("order:", "status:", "execution:", "valuation:", "snapshot:", "action:")):
-        raise ValueError(f"Event ID is reserved: {event.event_id}")
-    expected = {"CASH_DIVIDEND": CashDividend, "STOCK_SPLIT": StockSplit,
-                "REGISTER_ACTION": ActionPlan, "CASH_FLOW": CashFlow}.get(event.event_type)
+    expected = _RECORDABLE.get(event.event_type)
     if expected is not None and not isinstance(event.payload, expected):
         raise TypeError(f"Unexpected payload for {event.event_type}")
+    if event.event_type == "REGISTER_ACTION":
+        if event.timestamp != event.payload.record_at:
+            raise ValueError("Action registration timestamp must match record_at")
+        return
+    if event.record and event.event_id.startswith(("order:", "execution:", "status:", "valuation:", "snapshot:")):
+        raise ValueError(f"Event ID is reserved: {event.event_id}")
+
+
+def _validate_event_stream(values: Iterable[Event]) -> Iterator[Event]:
+    previous = None
+    for event in values:
+        validate_input(event)
+        if previous is not None and event.timestamp < previous:
+            raise ValueError("External events must be ordered by timestamp")
+        previous = event.timestamp
+        yield event
 
 
 class MarketBarProvider(BaseEventSource):
-    """Lazily convert ordered date/bar pairs into one shared engine stream."""
-
     def __init__(self, bars: Iterable[tuple[Any, Any]], *, source_id: str = "market") -> None:
         super().__init__(source_id)
         self._bars = bars
@@ -43,140 +65,52 @@ class MarketBarProvider(BaseEventSource):
         previous = None
         for timestamp, bar in self._bars:
             payload = MarketBar(timestamp, bar)
-            if payload.timestamp == previous:
-                raise ValueError(f"Duplicate market timestamp: {timestamp}")
+            if previous is not None and payload.timestamp <= previous:
+                raise ValueError(f"Duplicate or decreasing market timestamp: {timestamp}")
             previous = payload.timestamp
-            if not bar.index.is_unique:
+            if not isinstance(bar, pd.DataFrame):
+                raise TypeError("Market bar must be a pandas DataFrame")
+            normalized_index = bar.index.map(str)
+            if not normalized_index.is_unique:
                 raise ValueError("Duplicate security codes in market bar")
+            normalized_bar = bar.copy()
+            normalized_bar.index = normalized_index
             yield Event(
-                "MARKET_BAR",
-                payload.timestamp,
-                payload,
-                sequence=0,
-                source_id=self.source_id,
+                "MARKET_BAR", payload.timestamp, MarketBar(payload.timestamp, normalized_bar),
+                sequence=0, source_id=self.source_id,
             )
 
 
-class IterableAshareProvider:
-    """Wrap external A-share events without materializing them."""
+class AShareInput:
+    """Validate external events without rewriting their provider identity."""
 
-    def __init__(self, values: Iterable[Event], *, source_id: str = "external") -> None:
-        self.source_id = source_id
-        self._values = values
+    def __init__(self, source: EventSource | Iterable[Event], *, source_id: str = "external") -> None:
+        self.source_id = getattr(source, "source_id", source_id)
+        self.source = source
 
-    def events(self, *, start: Any = None, end: Any = None) -> Iterable[Event]:
-        for event in self._values:
-            if not isinstance(event, Event):
-                raise TypeError("A-share event providers must yield Event values")
-            if end is not None and event.timestamp > end:
-                break
-            if start is None or event.timestamp >= start:
-                yield event
+    def events(self, *, start: pd.Timestamp | None = None, end: pd.Timestamp | None = None) -> Iterator[Event]:
+        read = getattr(self.source, "events", None)
+        values = read(start=start, end=end) if read is not None else self.source
+        yield from _validate_event_stream(windowed_events(values, start, end))
 
 
-class InputSource:
-    """Validate new input independently of the trusted journal replay stream."""
-
-    def __init__(self, source: Any, through: pd.Timestamp | None, *, market: bool = False) -> None:
-        self.source_id = source.source_id
-        self._source = source
-        self._through = through
-        self._market = market
-
-    def events(self, *, start: Any = None, end: Any = None) -> Iterator[Event]:
-        for event in self._source.events(start=start, end=end):
-            if not self._market:
-                validate_input(event)
-            if self._through is not None and event.timestamp <= self._through:
-                raise ValueError(f"Input overlaps the restored journal: {event.timestamp}")
-            yield event
+def cash_flow_event(timestamp: Any, flow: CashFlow, *, sequence: int | None = None, source_id: str = "cash_flow") -> Event:
+    return Event("CASH_FLOW", timestamp, flow, sequence=sequence, source_id=source_id, event_id=f"cash_flow:{flow.flow_id}", record=True)
 
 
-class TimerProvider(BaseEventSource):
-    """Lazily generate deterministic timer events."""
-
-    def __init__(
-        self,
-        values: Iterable[tuple[Any, Any]],
-        *,
-        event_type: str = "TIMER",
-        sequence: int | None = None,
-        source_id: str = "timer",
-    ) -> None:
-        super().__init__(source_id)
-        self._values = values
-        self._event_type = event_type
-        self._sequence = sequence
-
-    def raw_events(self) -> Iterator[Event]:
-        for timestamp, payload in self._values:
-            yield Event(
-                self._event_type,
-                pd.Timestamp(timestamp),
-                payload,
-                sequence=self._sequence,
-                source_id=self.source_id,
-            )
+def cash_dividend_event(timestamp: Any, action: CashDividend, *, sequence: int | None = None, source_id: str = "corporate_action") -> Event:
+    identity = action.action_id or pd.Timestamp(timestamp).isoformat()
+    return Event("CASH_DIVIDEND", timestamp, action, sequence=sequence, source_id=source_id, event_id=f"dividend:{action.code}:{identity}", record=True)
 
 
-def cash_dividend_event(
-    timestamp: Any,
-    action: CashDividend,
-    *,
-    sequence: int | None = None,
-    source_id: str = "corporate_action",
-) -> Event:
-    return Event(
-        "CASH_DIVIDEND",
-        pd.Timestamp(timestamp),
-        action,
-        sequence=sequence,
-        source_id=source_id,
-        event_id=f"dividend:{action.code}:{action.action_id or pd.Timestamp(timestamp)}",
-        record=True,
-    )
-
-
-def stock_split_event(
-    timestamp: Any,
-    action: StockSplit,
-    *,
-    sequence: int | None = None,
-    source_id: str = "corporate_action",
-) -> Event:
-    return Event(
-        "STOCK_SPLIT",
-        pd.Timestamp(timestamp),
-        action,
-        sequence=sequence,
-        source_id=source_id,
-        event_id=f"split:{action.code}:{action.action_id or pd.Timestamp(timestamp)}",
-        record=True,
-    )
-
-
-def cash_flow_event(
-    timestamp: Any,
-    flow: CashFlow,
-    *,
-    sequence: int | None = None,
-    source_id: str = "cash_flow",
-) -> Event:
-    return Event(
-        "CASH_FLOW",
-        pd.Timestamp(timestamp),
-        flow,
-        sequence=sequence,
-        source_id=source_id,
-        event_id=f"cash_flow:{flow.flow_id}",
-        record=True,
-    )
+def stock_split_event(timestamp: Any, action: StockSplit, *, sequence: int | None = None, source_id: str = "corporate_action") -> Event:
+    identity = action.action_id or pd.Timestamp(timestamp).isoformat()
+    return Event("STOCK_SPLIT", timestamp, action, sequence=sequence, source_id=source_id, event_id=f"split:{action.code}:{identity}", record=True)
 
 
 __all__ = [
-    "IterableAshareProvider",
+    "AShareInput",
     "MarketBarProvider",
-    "TimerProvider",
     "cash_dividend_event",
     "cash_flow_event",
     "stock_split_event",

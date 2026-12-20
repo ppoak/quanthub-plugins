@@ -3,9 +3,9 @@ name: base-strategy
 description: 提供单队列事件驱动回测引擎和可插拔结果记录。
 ---
 
-# Base Strategy
+# 事件驱动基础运行时
 
-本 skill 提供试验阶段的单队列事件驱动回测底层。`0.x` 版本不保留 Account、Client、Exchange、Ledger 兼容契约；所有进入运行时的对象统一为 `Event`。市场规则、账户、撮合和评估由独立的策略后端实现。
+`base-strategy` 0.2 提供单一 `(timestamp, sequence)` 事件队列、Provider、Handler、Reducer、StateStore、Journal 和 Recorder。领域包直接装配该运行时，不通过旧 Account／Client／Exchange／Ledger 调用链适配。所有进入运行时的对象统一为 `Event`；市场规则、业务状态、撮合和评估由独立的策略后端实现。Journal 对同一 `event_id` 的重复事实做一致性检查，不同事实直接拒绝。
 
 ## 安装
 
