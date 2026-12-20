@@ -7,7 +7,7 @@ description: Build and validate deterministic local A-share backtests using next
 
 `ashare-backtest-strategy` 只提供 A 股领域规则，并直接注册到 `base_strategy.EventEngine`。它不再提供 `AShareBacktest`、`AShareAccount`、`AShareClient`、`AShareExchange` 或 `AShareLedger` 兼容入口。
 
-本 skill 依赖 `base-strategy>=0.2.1`；两个 Python 包的版本独立管理。
+`ashare-backtest-strategy` 0.2.0 依赖 `base-strategy>=0.2.0`。[策略示例](examples/example_strategy_loop.py) 使用两个包的 0.2.0 版本。
 
 ## 运行方式
 
