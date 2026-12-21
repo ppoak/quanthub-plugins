@@ -5,7 +5,7 @@
   "description": "采集、维护和备份量化研究数据，下载并校验研究报告。",
   "author": {"name": "QuantHub"},
   "repository": "https://github.com/ppoak/quanthub-plugins",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "keywords": ["quant", "data", "reports"],
   "extensions": {
     "com.openai": {

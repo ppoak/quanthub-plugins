@@ -31,4 +31,4 @@ Python 包从各自 Release 的 wheel 附件安装。按 Skill 的安装说明�
 
 ## 许可证
 
-采用 [MIT License](LICENSE)。数据源和第三方服务遵循各自的使用条件。
+采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。数据源和第三方服务遵循各自的使用条件。
