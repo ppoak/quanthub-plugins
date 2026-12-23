@@ -5,7 +5,7 @@
   "description": "构建策略框架，运行本地 A 股回测，接入东财模拟交易与雪球投资记账。",
   "author": {"name": "QuantHub"},
   "repository": "https://github.com/ppoak/quanthub-plugins",
-  "license": "MIT",
+  "license": "LicenseRef-MITNC-1.0",
   "keywords": ["quant", "strategies", "backtest", "trading"],
   "extensions": {
     "com.openai": {
